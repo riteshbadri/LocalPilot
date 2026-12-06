@@ -1,6 +1,10 @@
 
 from datetime import datetime, timezone
 
+from app.execution.action_chaining import (
+    DirectoryMatchAmbiguousError,
+)
+
 from app.execution.executor import execute_actions
 
 from app.models.task import (
@@ -18,11 +22,10 @@ def execute_task(
 
     Successful action results are preserved even
     when another action fails.
-    """
 
-    # --------------------------------------------------------
-    # 1. Validate the task state
-    # --------------------------------------------------------
+    Tasks requiring directory clarification are moved
+    to WAITING_FOR_USER.
+    """
 
     if not isinstance(task_state, TaskState):
         raise TypeError(
@@ -33,10 +36,6 @@ def execute_task(
         raise ValueError(
             "Cannot execute a task without a plan."
         )
-
-    # --------------------------------------------------------
-    # 2. Check whether the task can be executed
-    # --------------------------------------------------------
 
     allowed_statuses = {
         TaskStatus.PENDING,
@@ -49,36 +48,42 @@ def execute_task(
             f"status: {task_state.status.value}"
         )
 
-    # --------------------------------------------------------
-    # 3. Mark task as running
-    # --------------------------------------------------------
-
     task_state.status = TaskStatus.RUNNING
-
     task_state.error_message = None
-
     task_state.updated_at = datetime.now(timezone.utc)
 
-    # --------------------------------------------------------
-    # 4. Execute all planned actions
-    # --------------------------------------------------------
+    try:
+        results = execute_actions(
+            task_state.plan.actions,
+            list_directory_after_search=(
+                task_state.plan.list_directory_after_search
+            ),
+        )
 
-    results = execute_actions(
-        task_state.plan.actions
-    )
+    except DirectoryMatchAmbiguousError as error:
 
-    # --------------------------------------------------------
-    # 5. Store results
-    # --------------------------------------------------------
+        # Preserve the search result so the frontend
+        # can eventually display the matching directories.
+        task_state.results = [
+            result.model_dump(mode="json")
+            for result in error.execution_results
+        ]
+
+        task_state.status = TaskStatus.WAITING_FOR_USER
+
+        task_state.error_message = (
+            f"Found {error.match_count} matching directories. "
+            "Please select the directory you want to open."
+        )
+
+        task_state.updated_at = datetime.now(timezone.utc)
+
+        return task_state
 
     task_state.results = [
         result.model_dump(mode="json")
         for result in results
     ]
-
-    # --------------------------------------------------------
-    # 6. Determine final task status
-    # --------------------------------------------------------
 
     failed_results = [
         result
@@ -87,7 +92,6 @@ def execute_task(
     ]
 
     if failed_results:
-
         task_state.status = TaskStatus.FAILED
 
         task_state.error_message = (
@@ -96,14 +100,8 @@ def execute_task(
         )
 
     else:
-
         task_state.status = TaskStatus.COMPLETED
-
         task_state.error_message = None
-
-    # --------------------------------------------------------
-    # 7. Update final timestamp
-    # --------------------------------------------------------
 
     task_state.updated_at = datetime.now(timezone.utc)
 

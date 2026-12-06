@@ -2,6 +2,10 @@
 import unittest
 from unittest.mock import patch
 
+from app.execution.action_chaining import (
+    DirectoryMatchAmbiguousError,
+)
+
 from app.execution.task_runner import execute_task
 
 from app.models.task import (
@@ -13,18 +17,12 @@ from app.models.task import (
     PlannedAction,
 )
 
-from app.models.tool import (
-    ToolName,
-    ToolResult,
-)
+from app.models.tool import ToolName, ToolResult
 
 
 class TestTaskRunner(unittest.TestCase):
 
     def create_task_state(self):
-        """
-        Create a sample task containing two planned actions.
-        """
 
         plan = TaskPlan(
             task_type=TaskType.FILE_SEARCH,
@@ -32,16 +30,12 @@ class TestTaskRunner(unittest.TestCase):
                 PlannedAction(
                     tool_name=ToolName.SEARCH_FILES,
                     description="Find resume",
-                    arguments={
-                        "filename": "resume"
-                    },
+                    arguments={"filename": "resume"},
                 ),
                 PlannedAction(
                     tool_name=ToolName.SEARCH_FILES,
                     description="Find marks",
-                    arguments={
-                        "filename": "marks"
-                    },
+                    arguments={"filename": "marks"},
                 ),
             ],
         )
@@ -54,11 +48,34 @@ class TestTaskRunner(unittest.TestCase):
             plan=plan,
         )
 
+    def create_chained_task_state(self):
+
+        plan = TaskPlan(
+            task_type=TaskType.DIRECTORY_LISTING,
+            actions=[
+                PlannedAction(
+                    tool_name=ToolName.SEARCH_DIRECTORIES,
+                    description="Find Telegram Desktop",
+                    arguments={
+                        "folder_name": "Telegram Desktop",
+                    },
+                ),
+            ],
+            list_directory_after_search=True,
+        )
+
+        return TaskState(
+            request=TaskRequest(
+                message=(
+                    "Find Telegram Desktop and list its files"
+                )
+            ),
+            status=TaskStatus.PLANNING,
+            plan=plan,
+        )
+
     @patch("app.execution.task_runner.execute_actions")
-    def test_successful_task(
-        self,
-        mock_execute_actions,
-    ):
+    def test_successful_task(self, mock_execute_actions):
 
         task = self.create_task_state()
 
@@ -82,14 +99,8 @@ class TestTaskRunner(unittest.TestCase):
             TaskStatus.COMPLETED,
         )
 
-        self.assertEqual(
-            len(updated_task.results),
-            2,
-        )
-
-        self.assertIsNone(
-            updated_task.error_message
-        )
+        self.assertEqual(len(updated_task.results), 2)
+        self.assertIsNone(updated_task.error_message)
 
     @patch("app.execution.task_runner.execute_actions")
     def test_partial_failure_marks_task_failed(
@@ -119,11 +130,7 @@ class TestTaskRunner(unittest.TestCase):
             TaskStatus.FAILED,
         )
 
-        # Preserve both successful and failed results.
-        self.assertEqual(
-            len(updated_task.results),
-            2,
-        )
+        self.assertEqual(len(updated_task.results), 2)
 
         self.assertEqual(
             updated_task.error_message,
@@ -148,7 +155,6 @@ class TestTaskRunner(unittest.TestCase):
     ):
 
         task = self.create_task_state()
-
         task.status = TaskStatus.COMPLETED
 
         with self.assertRaises(ValueError):
@@ -163,7 +169,6 @@ class TestTaskRunner(unittest.TestCase):
     ):
 
         task = self.create_task_state()
-
         task.plan.actions = []
 
         mock_execute_actions.return_value = []
@@ -175,10 +180,7 @@ class TestTaskRunner(unittest.TestCase):
             TaskStatus.COMPLETED,
         )
 
-        self.assertEqual(
-            updated_task.results,
-            [],
-        )
+        self.assertEqual(updated_task.results, [])
 
     @patch("app.execution.task_runner.execute_actions")
     def test_task_timestamp_is_updated(
@@ -187,7 +189,6 @@ class TestTaskRunner(unittest.TestCase):
     ):
 
         task = self.create_task_state()
-
         original_timestamp = task.updated_at
 
         mock_execute_actions.return_value = []
@@ -197,6 +198,81 @@ class TestTaskRunner(unittest.TestCase):
         self.assertGreaterEqual(
             updated_task.updated_at,
             original_timestamp,
+        )
+
+    @patch("app.execution.task_runner.execute_actions")
+    def test_ambiguous_directory_search_waits_for_user(
+        self,
+        mock_execute_actions,
+    ):
+
+        task = self.create_chained_task_state()
+
+        search_result = ToolResult(
+            success=True,
+            tool_name=ToolName.SEARCH_DIRECTORIES,
+            data=[
+                {
+                    "root_folder": "downloads",
+                    "relative_path": "Telegram Desktop",
+                },
+                {
+                    "root_folder": "documents",
+                    "relative_path": "Telegram Desktop",
+                },
+            ],
+        )
+
+        mock_execute_actions.side_effect = (
+            DirectoryMatchAmbiguousError(
+                match_count=2,
+                execution_results=[search_result],
+            )
+        )
+
+        updated_task = execute_task(task)
+
+        self.assertEqual(
+            updated_task.status,
+            TaskStatus.WAITING_FOR_USER,
+        )
+
+        self.assertEqual(
+            len(updated_task.results),
+            1,
+        )
+
+        self.assertEqual(
+            updated_task.results[0]["tool_name"],
+            ToolName.SEARCH_DIRECTORIES.value,
+        )
+
+        self.assertIn(
+            "2 matching directories",
+            updated_task.error_message,
+        )
+
+    @patch("app.execution.task_runner.execute_actions")
+    def test_chaining_flag_is_forwarded_to_executor(
+        self,
+        mock_execute_actions,
+    ):
+
+        task = self.create_chained_task_state()
+
+        mock_execute_actions.return_value = [
+            ToolResult(
+                success=True,
+                tool_name=ToolName.SEARCH_DIRECTORIES,
+                data=[],
+            )
+        ]
+
+        execute_task(task)
+
+        mock_execute_actions.assert_called_once_with(
+            task.plan.actions,
+            list_directory_after_search=True,
         )
 
 
