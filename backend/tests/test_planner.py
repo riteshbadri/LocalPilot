@@ -2,6 +2,8 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
+from pydantic import ValidationError
+
 from app.models.task import TaskPlan, TaskType
 from app.planner.planner import (
     PlannerOutput,
@@ -12,6 +14,10 @@ from app.planner.planner import (
 
 
 class TestPlanner(unittest.TestCase):
+
+    # --------------------------------------------------
+    # Planner pipeline tests
+    # --------------------------------------------------
 
     @patch("app.planner.planner.build_planner_prompt")
     @patch("app.planner.planner.create_chat_model")
@@ -40,6 +46,10 @@ class TestPlanner(unittest.TestCase):
 
         self.assertIs(result, expected_chain)
 
+    # --------------------------------------------------
+    # Successful planning tests
+    # --------------------------------------------------
+
     @patch("app.planner.planner.create_planner")
     def test_plan_task_returns_task_plan(self, mock_create_planner):
 
@@ -65,28 +75,23 @@ class TestPlanner(unittest.TestCase):
         result = plan_task("Find totalMarks.xlsx")
 
         self.assertIsInstance(result, TaskPlan)
-
-        self.assertEqual(
-            result.task_type,
-            TaskType.FILE_SEARCH,
-        )
-
-        self.assertEqual(
-            result.actions[0].tool_name,
-            "search_files",
-        )
+        self.assertEqual(result.task_type, TaskType.FILE_SEARCH)
+        self.assertEqual(result.actions[0].tool_name, "search_files")
 
         self.assertEqual(
             result.actions[0].arguments["filename"],
             "totalMarks.xlsx",
         )
 
-        # Verify that the application generated a UUID.
         self.assertIsNotNone(result.actions[0].action_id)
 
         mock_planner.invoke.assert_called_once_with({
             "user_request": "Find totalMarks.xlsx",
         })
+
+    # --------------------------------------------------
+    # Invalid user request tests
+    # --------------------------------------------------
 
     @patch("app.planner.planner.create_planner")
     def test_empty_request_rejected(self, mock_create_planner):
@@ -98,6 +103,10 @@ class TestPlanner(unittest.TestCase):
             plan_task("   ")
 
         mock_create_planner.assert_not_called()
+
+    # --------------------------------------------------
+    # Unexpected LLM response tests
+    # --------------------------------------------------
 
     @patch("app.planner.planner.create_planner")
     def test_unexpected_result_type_rejected(self, mock_create_planner):
@@ -111,6 +120,83 @@ class TestPlanner(unittest.TestCase):
             "Expected a PlannerOutput",
         ):
             plan_task("Find my report")
+
+    # --------------------------------------------------
+    # Planner-to-validation regression tests
+    # --------------------------------------------------
+
+    @patch("app.planner.planner.create_planner")
+    def test_plan_task_rejects_invalid_folder(self, mock_create_planner):
+        """
+        Verify that invalid folder arguments from the LLM
+        are rejected by the application validation layer.
+        """
+
+        invalid_output = PlannerOutput(
+            task_type=TaskType.FILE_SEARCH,
+            reasoning_summary="Search for a report.",
+            actions=[
+                PlannerActionOutput(
+                    tool_name="search_files",
+                    description="Search for a report.",
+                    arguments={
+                        "filename": "report",
+                        "locations": ["system32"],
+                    },
+                )
+            ],
+        )
+
+        mock_planner = MagicMock()
+        mock_planner.invoke.return_value = invalid_output
+        mock_create_planner.return_value = mock_planner
+
+        with self.assertRaises(ValidationError):
+            plan_task("Find my report")
+
+    @patch("app.planner.planner.create_planner")
+    def test_plan_task_rejects_unknown_arguments(self, mock_create_planner):
+        """
+        Verify that unexpected arguments from the LLM
+        cannot pass through the tool contract.
+        """
+
+        invalid_output = PlannerOutput(
+            task_type=TaskType.FILE_SEARCH,
+            reasoning_summary="Search for a report.",
+            actions=[
+                PlannerActionOutput(
+                    tool_name="search_files",
+                    description="Search for a report.",
+                    arguments={
+                        "filename": "report",
+                        "delete_after_search": True,
+                    },
+                )
+            ],
+        )
+
+        mock_planner = MagicMock()
+        mock_planner.invoke.return_value = invalid_output
+        mock_create_planner.return_value = mock_planner
+
+        with self.assertRaises(ValidationError):
+            plan_task("Find my report")
+
+    def test_planner_output_rejects_unsupported_tool(self):
+        """
+        Verify that the LLM output schema rejects
+        tools that LocalPilot does not support.
+        """
+
+        with self.assertRaises(ValidationError):
+            PlannerActionOutput(
+                tool_name="delete_file",
+                description="Delete a file.",
+                arguments={
+                    "file_path": "report.xlsx",
+                },
+            )
 
 
 if __name__ == "__main__":
