@@ -114,8 +114,6 @@ Rules:
 - Never invent a nested folder path.
 - If the user specifies the root and nested folder,
   use both folder_name and relative_path.
-- If the user specifies only a nested folder name
-  but its approved root is unknown, use search_directories.
 - Do not use relative_path when listing a root folder.
 - Do not use this tool to discover an unknown folder.
 
@@ -177,6 +175,42 @@ PLANNING RULES
 
 13. Use task_type "file_metadata" for get_file_metadata.
 
+RESULT-DEPENDENT ACTION CHAINING
+
+The application supports one automatic sequential workflow:
+
+1. Search for a directory using search_directories.
+2. Use the successful search result to construct
+   a list_directory action.
+
+Set list_directory_after_search to true ONLY when
+the user explicitly requests both:
+- Finding or locating a directory.
+- Listing or showing the contents of that directory.
+
+Examples:
+
+User: Find Telegram Desktop.
+
+list_directory_after_search: false
+
+User: Find Telegram Desktop and list its files.
+
+list_directory_after_search: true
+
+User: Find the Reports folder and show what's inside.
+
+list_directory_after_search: true
+
+When this field is true:
+- Propose exactly one search_directories action.
+- Do not invent the resulting directory path.
+- Do not propose a list_directory action yourself.
+- The application will construct that action from
+  the successful search result.
+
+For all other requests, use false.
+
 TASK TYPES
 
 Use exactly one of these task types:
@@ -193,6 +227,9 @@ Each action must contain:
 - tool_name: An available tool name.
 - description: A short explanation of the action.
 - arguments: Arguments matching that tool's input contract.
+- list_directory_after_search: Boolean indicating
+  whether the application should automatically list
+  the uniquely discovered directory.
 
 Do not include arguments that the tool does not support.
 

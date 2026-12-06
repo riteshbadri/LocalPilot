@@ -53,6 +53,10 @@ class PlannerOutput(BaseModel):
         max_length=1000,
     )
 
+    # The planner requests chaining, but does not construct
+    # the path for the subsequent directory-listing action.
+    list_directory_after_search: bool = False
+
 
 def create_planner() -> Runnable:
     """
@@ -113,4 +117,7 @@ def plan_task(user_request: str) -> TaskPlan:
         task_type=result.task_type,
         actions=planned_actions,
         reasoning_summary=result.reasoning_summary,
+        list_directory_after_search=(
+            result.list_directory_after_search
+        ),
     )

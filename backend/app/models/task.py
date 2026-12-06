@@ -4,7 +4,13 @@ from enum import Enum
 from typing import Any, List, Dict, Optional
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+
 from app.models.tool import ToolName, validate_tool_input
 
 
@@ -32,38 +38,11 @@ class TaskRequest(BaseModel):
     )
 
     request_id: UUID = Field(default_factory=uuid4)
-
-    message: str = Field(
-        min_length=1,
-        max_length=5000,
-    )
-
+    message: str = Field(min_length=1, max_length=5000)
     submitted_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
 
-
-# class PlannedAction(BaseModel):
-#     model_config = ConfigDict(
-#         extra="forbid",
-#         str_strip_whitespace=True,
-#     )
-
-#     action_id: UUID = Field(default_factory=uuid4)
-
-#     tool_name: str = Field(
-#         min_length=1,
-#         max_length=100,
-#     )
-
-#     description: str = Field(
-#         min_length=1,
-#         max_length=500,
-#     )
-
-#     arguments: Dict[str, Any] = Field(
-#         default_factory=dict
-#     )
 
 class PlannedAction(BaseModel):
     model_config = ConfigDict(
@@ -71,34 +50,18 @@ class PlannedAction(BaseModel):
         str_strip_whitespace=True,
     )
 
-    action_id: UUID = Field(
-        default_factory=uuid4
-    )
-
+    action_id: UUID = Field(default_factory=uuid4)
     tool_name: ToolName
-
-    description: str = Field(
-        min_length=1,
-        max_length=500,
-    )
-
-    arguments: Dict[str, Any] = Field(
-        default_factory=dict
-    )
+    description: str = Field(min_length=1, max_length=500)
+    arguments: Dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_arguments(self):
-        """
-        Validate arguments against the input model
-        belonging to the selected tool.
-        """
-
         validated_input = validate_tool_input(
             tool_name=self.tool_name,
             arguments=self.arguments,
         )
 
-        # Store normalized, JSON-compatible arguments.
         self.arguments = validated_input.model_dump(
             mode="json",
             exclude_none=True,
@@ -124,6 +87,29 @@ class TaskPlan(BaseModel):
         max_length=1000,
     )
 
+    # Indicates whether a successful directory search
+    # should trigger listing of the discovered directory.
+    list_directory_after_search: bool = False
+
+    @model_validator(mode="after")
+    def validate_chaining_intent(self):
+
+        if self.list_directory_after_search:
+
+            search_actions = [
+                action
+                for action in self.actions
+                if action.tool_name == ToolName.SEARCH_DIRECTORIES
+            ]
+
+            if len(search_actions) != 1:
+                raise ValueError(
+                    "Directory listing chaining requires "
+                    "exactly one directory search action."
+                )
+
+        return self
+
 
 class TaskState(BaseModel):
     model_config = ConfigDict(
@@ -132,17 +118,10 @@ class TaskState(BaseModel):
     )
 
     task_id: UUID = Field(default_factory=uuid4)
-
     request: TaskRequest
-
     status: TaskStatus = TaskStatus.PENDING
-
     plan: Optional[TaskPlan] = None
-
-    results: List[Dict[str, Any]] = Field(
-        default_factory=list
-    )
-
+    results: List[Dict[str, Any]] = Field(default_factory=list)
     error_message: Optional[str] = None
 
     created_at: datetime = Field(

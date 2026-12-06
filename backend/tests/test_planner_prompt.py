@@ -62,6 +62,17 @@ class TestPlannerPrompt(unittest.TestCase):
             SYSTEM_PROMPT,
         )
 
+    def test_prompt_contains_chaining_instructions(self):
+        self.assertIn(
+            "RESULT-DEPENDENT ACTION CHAINING",
+            SYSTEM_PROMPT,
+        )
+
+        self.assertIn(
+            "list_directory_after_search",
+            SYSTEM_PROMPT,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
