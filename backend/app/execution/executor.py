@@ -1,17 +1,24 @@
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Optional, Tuple
+from typing import (
+    Dict,
+    List,
+    Optional,
+    Set,
+    Tuple,
+)
+from uuid import UUID
 
 from app.execution.action_chaining import (
     create_directory_listing_action,
     DirectoryMatchAmbiguousError,
 )
-
 from app.execution.dispatcher import dispatch_tool
 from app.execution.errors import classify_error
 
 from app.models.task import PlannedAction
 from app.models.tool import (
+    ToolErrorCode,
     ToolName,
     ToolResult,
 )
@@ -72,9 +79,9 @@ def _validate_actions(
     actions: List[PlannedAction],
 ) -> List[Tuple[PlannedAction, ToolName]]:
     """
-    Validate all actions before starting execution.
+    Validate every action before execution begins.
 
-    This prevents a malformed action from being discovered
+    This prevents malformed actions from being discovered
     only after other actions have already started.
     """
 
@@ -104,13 +111,91 @@ def _validate_actions(
     return validated_actions
 
 
+def _validate_dependency_graph(
+    actions: List[PlannedAction],
+) -> Dict[UUID, PlannedAction]:
+    """
+    Validate action IDs and dependency relationships.
+
+    Checks:
+    - Duplicate action IDs.
+    - Unknown dependency IDs.
+    - Self-dependencies.
+    - Duplicate dependencies.
+    - Circular dependencies.
+
+    Returns a mapping of action_id -> PlannedAction.
+    """
+
+    actions_by_id: Dict[UUID, PlannedAction] = {}
+
+    # Build the action lookup.
+    for action in actions:
+
+        if action.action_id in actions_by_id:
+            raise ValueError(
+                "Duplicate action IDs are not allowed."
+            )
+
+        actions_by_id[action.action_id] = action
+
+    # Validate dependency references.
+    for action in actions:
+
+        if len(action.depends_on) != len(set(action.depends_on)):
+            raise ValueError(
+                "Duplicate action dependencies are not allowed."
+            )
+
+        for dependency_id in action.depends_on:
+
+            if dependency_id not in actions_by_id:
+                raise ValueError(
+                    "An action references an unknown dependency."
+                )
+
+            if dependency_id == action.action_id:
+                raise ValueError(
+                    "An action cannot depend on itself."
+                )
+
+    # Detect cycles using depth-first search.
+    visited: Set[UUID] = set()
+    active: Set[UUID] = set()
+
+    def visit(action_id: UUID) -> None:
+
+        if action_id in active:
+            raise ValueError(
+                "Circular action dependencies detected."
+            )
+
+        if action_id in visited:
+            return
+
+        active.add(action_id)
+
+        action = actions_by_id[action_id]
+
+        for dependency_id in action.depends_on:
+            visit(dependency_id)
+
+        active.remove(action_id)
+        visited.add(action_id)
+
+    for action_id in actions_by_id:
+        visit(action_id)
+
+    return actions_by_id
+
+
 def _execute_actions_in_parallel(
     actions: List[PlannedAction],
 ) -> List[ToolResult]:
     """
-    Execute independent planned actions concurrently.
+    Execute a group of independent actions concurrently.
 
-    Results are returned in the original planned-action order,
+    Results are returned in the original group order,
     regardless of the order in which actions finish.
     """
 
@@ -121,6 +206,7 @@ def _execute_actions_in_parallel(
 
     # Avoid creating a thread pool for a single action.
     if len(validated_actions) == 1:
+
         action, tool_name = validated_actions[0]
 
         return [
@@ -182,6 +268,151 @@ def _execute_actions_in_parallel(
     return results
 
 
+def _create_dependency_failure_result(
+    action: PlannedAction,
+) -> ToolResult:
+    """
+    Create a failure result when an action cannot execute
+    because one or more prerequisite actions failed.
+    """
+
+    return ToolResult(
+        success=False,
+        tool_name=ToolName(action.tool_name),
+        error_code=ToolErrorCode.INTERNAL_ERROR,
+        error_message=(
+            "Action skipped because one or more prerequisite "
+            "actions did not succeed."
+        ),
+    )
+
+
+def _execute_actions_with_dependencies(
+    actions: List[PlannedAction],
+) -> List[ToolResult]:
+    """
+    Execute actions in dependency-aware parallel batches.
+
+    An action becomes eligible only after all dependencies
+    have completed successfully.
+
+    Independent actions execute concurrently.
+
+    If a dependency fails, dependent actions are skipped.
+    Unrelated actions continue executing.
+
+    Final results preserve the original planned-action order.
+    """
+
+    if not actions:
+        return []
+
+    validated_actions = _validate_actions(actions)
+
+    actions_by_id = _validate_dependency_graph(actions)
+
+    # Store results using application-generated action IDs.
+    results_by_id: Dict[UUID, ToolResult] = {}
+
+    pending_ids: Set[UUID] = {
+        action.action_id
+        for action, _ in validated_actions
+    }
+
+    while pending_ids:
+
+        # Identify actions blocked by failed prerequisites.
+        blocked_ids = []
+
+        for action_id in pending_ids:
+
+            action = actions_by_id[action_id]
+
+            dependency_results = [
+                results_by_id[dependency_id]
+                for dependency_id in action.depends_on
+                if dependency_id in results_by_id
+            ]
+
+            all_dependencies_finished = (
+                len(dependency_results) == len(action.depends_on)
+            )
+
+            has_failed_dependency = any(
+                not result.success
+                for result in dependency_results
+            )
+
+            if (
+                all_dependencies_finished
+                and has_failed_dependency
+            ):
+                blocked_ids.append(action_id)
+
+        # Mark blocked actions without executing their tools.
+        for action_id in blocked_ids:
+
+            action = actions_by_id[action_id]
+
+            results_by_id[action_id] = (
+                _create_dependency_failure_result(action)
+            )
+
+            pending_ids.remove(action_id)
+
+        # Important:
+        # Recalculate dependencies after marking blocked actions.
+        # This propagates failures through multi-level chains.
+        if blocked_ids:
+            continue
+
+        # Find actions whose dependencies have all succeeded.
+        ready_actions = []
+
+        for action, tool_name in validated_actions:
+
+            if action.action_id not in pending_ids:
+                continue
+
+            dependencies = action.depends_on
+
+            if all(
+                dependency_id in results_by_id
+                and results_by_id[dependency_id].success
+                for dependency_id in dependencies
+            ):
+                ready_actions.append(action)
+
+        # No remaining action can execute.
+        if not ready_actions:
+
+            if pending_ids:
+                raise RuntimeError(
+                    "Unable to resolve remaining action dependencies."
+                )
+
+            break
+
+        # Execute currently eligible actions concurrently.
+        ready_results = _execute_actions_in_parallel(
+            ready_actions
+        )
+
+        for action, result in zip(
+            ready_actions,
+            ready_results,
+        ):
+
+            results_by_id[action.action_id] = result
+            pending_ids.remove(action.action_id)
+
+    # Return results in the original plan order.
+    return [
+        results_by_id[action.action_id]
+        for action in actions
+    ]
+
+
 def _execute_actions_sequentially(
     actions: List[PlannedAction],
     list_directory_after_search: bool = False,
@@ -189,7 +420,7 @@ def _execute_actions_sequentially(
     """
     Execute actions sequentially.
 
-    Preserves existing result-dependent directory-listing
+    Preserves the existing result-dependent directory-listing
     behaviour.
     """
 
@@ -267,21 +498,29 @@ def execute_actions(
     """
     Execute multiple planned actions.
 
-    Independent actions:
-        Execute concurrently.
+    Legacy directory-listing mode:
+        Preserves the existing sequential workflow.
 
-    Result-dependent directory listing:
-        Execute sequentially.
-
-    Individual action failures do not stop other
-    independent actions from executing.
+    Normal mode:
+        Uses dependency-aware parallel execution.
     """
 
     if list_directory_after_search:
+
+        validated_actions = _validate_actions(actions)
+
+        if any(
+            action.depends_on
+            for action, _ in validated_actions
+        ):
+            raise ValueError(
+                "Legacy directory chaining cannot be combined "
+                "with explicit action dependencies."
+            )
 
         return _execute_actions_sequentially(
             actions,
             list_directory_after_search=True,
         )
 
-    return _execute_actions_in_parallel(actions)
+    return _execute_actions_with_dependencies(actions)

@@ -1,4 +1,3 @@
-
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, List, Dict, Optional
@@ -51,9 +50,22 @@ class PlannedAction(BaseModel):
     )
 
     action_id: UUID = Field(default_factory=uuid4)
+
     tool_name: ToolName
-    description: str = Field(min_length=1, max_length=500)
-    arguments: Dict[str, Any] = Field(default_factory=dict)
+
+    description: str = Field(
+        min_length=1,
+        max_length=500,
+    )
+
+    arguments: Dict[str, Any] = Field(
+        default_factory=dict,
+    )
+
+    # UUIDs of actions that must complete before this action.
+    depends_on: List[UUID] = Field(
+        default_factory=list,
+    )
 
     @model_validator(mode="after")
     def validate_arguments(self):
@@ -79,7 +91,7 @@ class TaskPlan(BaseModel):
     task_type: TaskType
 
     actions: List[PlannedAction] = Field(
-        default_factory=list
+        default_factory=list,
     )
 
     reasoning_summary: str = Field(
@@ -87,9 +99,78 @@ class TaskPlan(BaseModel):
         max_length=1000,
     )
 
-    # Indicates whether a successful directory search
-    # should trigger listing of the discovered directory.
+    # Retained temporarily for compatibility with the existing
+    # directory-search chaining implementation.
     list_directory_after_search: bool = False
+
+    @model_validator(mode="after")
+    def validate_action_dependencies(self):
+
+        action_ids = [
+            action.action_id
+            for action in self.actions
+        ]
+
+        # Every action must have a unique internal ID.
+        if len(action_ids) != len(set(action_ids)):
+            raise ValueError(
+                "Every planned action must have a unique action_id."
+            )
+
+        known_action_ids = set(action_ids)
+
+        # Validate that all dependency references exist.
+        for action in self.actions:
+
+            if action.action_id in action.depends_on:
+                raise ValueError(
+                    f"Action {action.action_id} cannot depend on itself."
+                )
+
+            if len(action.depends_on) != len(set(action.depends_on)):
+                raise ValueError(
+                    f"Action {action.action_id} contains duplicate dependencies."
+                )
+
+            for dependency_id in action.depends_on:
+
+                if dependency_id not in known_action_ids:
+                    raise ValueError(
+                        f"Action {action.action_id} depends on "
+                        f"unknown action {dependency_id}."
+                    )
+
+        # Detect circular dependencies using depth-first search.
+        dependency_map = {
+            action.action_id: action.depends_on
+            for action in self.actions
+        }
+
+        visited = set()
+        currently_visiting = set()
+
+        def visit(action_id: UUID):
+
+            if action_id in currently_visiting:
+                raise ValueError(
+                    "Circular action dependencies detected."
+                )
+
+            if action_id in visited:
+                return
+
+            currently_visiting.add(action_id)
+
+            for dependency_id in dependency_map[action_id]:
+                visit(dependency_id)
+
+            currently_visiting.remove(action_id)
+            visited.add(action_id)
+
+        for action_id in action_ids:
+            visit(action_id)
+
+        return self
 
     @model_validator(mode="after")
     def validate_chaining_intent(self):
@@ -118,10 +199,17 @@ class TaskState(BaseModel):
     )
 
     task_id: UUID = Field(default_factory=uuid4)
+
     request: TaskRequest
+
     status: TaskStatus = TaskStatus.PENDING
+
     plan: Optional[TaskPlan] = None
-    results: List[Dict[str, Any]] = Field(default_factory=list)
+
+    results: List[Dict[str, Any]] = Field(
+        default_factory=list,
+    )
+
     error_message: Optional[str] = None
 
     created_at: datetime = Field(

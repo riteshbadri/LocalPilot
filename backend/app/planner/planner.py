@@ -1,7 +1,12 @@
+from typing import List, Optional
+from uuid import uuid4
 
-from typing import List
-
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+)
 from langchain_core.runnables import Runnable
 
 from app.models.task import (
@@ -18,10 +23,18 @@ class PlannerActionOutput(BaseModel):
     """
     Defines the action structure expected from the LLM.
 
-    Internal identifiers are deliberately excluded.
+    action_key is a temporary, human-readable reference.
+    The application generates the actual UUID.
     """
 
     model_config = ConfigDict(extra="forbid")
+
+    action_key: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
+    )
 
     tool_name: ToolName
 
@@ -33,6 +46,35 @@ class PlannerActionOutput(BaseModel):
     arguments: dict = Field(
         default_factory=dict,
     )
+
+    # References to other actions' action_key values.
+    depends_on: List[str] = Field(
+        default_factory=list,
+    )
+
+    @field_validator("depends_on")
+    @classmethod
+    def validate_dependencies(cls, values):
+
+        normalized = []
+
+        for value in values:
+
+            value = value.strip()
+
+            if not value:
+                raise ValueError(
+                    "Dependency references cannot be empty."
+                )
+
+            normalized.append(value)
+
+        if len(normalized) != len(set(normalized)):
+            raise ValueError(
+                "Duplicate dependency references are not allowed."
+            )
+
+        return normalized
 
 
 class PlannerOutput(BaseModel):
@@ -53,8 +95,8 @@ class PlannerOutput(BaseModel):
         max_length=1000,
     )
 
-    # The planner requests chaining, but does not construct
-    # the path for the subsequent directory-listing action.
+    # Retained temporarily for compatibility with the existing
+    # directory-search chaining implementation.
     list_directory_after_search: bool = False
 
 
@@ -82,7 +124,8 @@ def plan_task(user_request: str) -> TaskPlan:
     Generate an LLM plan and convert it into the application's
     validated TaskPlan model.
 
-    The LLM does not generate internal UUIDs.
+    The LLM supplies temporary action references.
+    The application generates UUIDs and resolves dependencies.
     """
 
     user_request = user_request.strip()
@@ -102,17 +145,77 @@ def plan_task(user_request: str) -> TaskPlan:
             "Expected a PlannerOutput."
         )
 
-    # Convert the LLM response into application-owned models.
-    planned_actions = [
-        PlannedAction(
-            tool_name=action.tool_name,
-            description=action.description,
-            arguments=action.arguments,
-        )
-        for action in result.actions
-    ]
+    # --------------------------------------------------------
+    # STEP 1: Assign a reference to every planner action.
+    # --------------------------------------------------------
 
-    # Construct the final validated TaskPlan.
+    action_keys = []
+
+    for index, action in enumerate(result.actions):
+
+        # Backward compatibility:
+        # older planner responses may not contain action_key.
+        action_key = (
+            action.action_key
+            if action.action_key is not None
+            else f"action_{index + 1}"
+        )
+
+        action_keys.append(action_key)
+
+    if len(action_keys) != len(set(action_keys)):
+        raise ValueError(
+            "Planner returned duplicate action_key values."
+        )
+
+    # --------------------------------------------------------
+    # STEP 2: Generate application-owned UUIDs.
+    # --------------------------------------------------------
+
+    action_id_map = {
+        action_key: uuid4()
+        for action_key in action_keys
+    }
+
+    # --------------------------------------------------------
+    # STEP 3: Resolve symbolic dependencies into UUIDs.
+    # --------------------------------------------------------
+
+    planned_actions = []
+
+    for action_key, action in zip(
+        action_keys,
+        result.actions,
+    ):
+
+        resolved_dependencies = []
+
+        for dependency_key in action.depends_on:
+
+            if dependency_key not in action_id_map:
+                raise ValueError(
+                    f"Planner action '{action_key}' depends on "
+                    f"unknown action reference '{dependency_key}'."
+                )
+
+            resolved_dependencies.append(
+                action_id_map[dependency_key]
+            )
+
+        planned_actions.append(
+            PlannedAction(
+                action_id=action_id_map[action_key],
+                tool_name=action.tool_name,
+                description=action.description,
+                arguments=action.arguments,
+                depends_on=resolved_dependencies,
+            )
+        )
+
+    # --------------------------------------------------------
+    # STEP 4: Construct and validate the final TaskPlan.
+    # --------------------------------------------------------
+
     return TaskPlan(
         task_type=result.task_type,
         actions=planned_actions,
