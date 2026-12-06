@@ -4,7 +4,8 @@ from enum import Enum
 from typing import Any, List, Dict, Optional
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app.models.tool import ToolName, validate_tool_input
 
 
 class TaskStatus(str, Enum):
@@ -42,18 +43,39 @@ class TaskRequest(BaseModel):
     )
 
 
+# class PlannedAction(BaseModel):
+#     model_config = ConfigDict(
+#         extra="forbid",
+#         str_strip_whitespace=True,
+#     )
+
+#     action_id: UUID = Field(default_factory=uuid4)
+
+#     tool_name: str = Field(
+#         min_length=1,
+#         max_length=100,
+#     )
+
+#     description: str = Field(
+#         min_length=1,
+#         max_length=500,
+#     )
+
+#     arguments: Dict[str, Any] = Field(
+#         default_factory=dict
+#     )
+
 class PlannedAction(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         str_strip_whitespace=True,
     )
 
-    action_id: UUID = Field(default_factory=uuid4)
-
-    tool_name: str = Field(
-        min_length=1,
-        max_length=100,
+    action_id: UUID = Field(
+        default_factory=uuid4
     )
+
+    tool_name: ToolName
 
     description: str = Field(
         min_length=1,
@@ -63,6 +85,26 @@ class PlannedAction(BaseModel):
     arguments: Dict[str, Any] = Field(
         default_factory=dict
     )
+
+    @model_validator(mode="after")
+    def validate_arguments(self):
+        """
+        Validate arguments against the input model
+        belonging to the selected tool.
+        """
+
+        validated_input = validate_tool_input(
+            tool_name=self.tool_name,
+            arguments=self.arguments,
+        )
+
+        # Store normalized, JSON-compatible arguments.
+        self.arguments = validated_input.model_dump(
+            mode="json",
+            exclude_none=True,
+        )
+
+        return self
 
 
 class TaskPlan(BaseModel):

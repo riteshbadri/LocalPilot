@@ -1,6 +1,6 @@
 
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Type 
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -105,3 +105,31 @@ class ToolResult(BaseModel):
     data: Optional[Any] = None
 
     error_message: Optional[str] = None
+
+
+
+# Maps each supported tool to its input validation model.
+TOOL_INPUT_MODELS: Dict[ToolName, Type[BaseModel]] = {
+    ToolName.SEARCH_FILES: SearchFilesInput,
+    ToolName.LIST_DIRECTORY: ListDirectoryInput,
+    ToolName.GET_FILE_METADATA: FileMetadataInput,
+}
+
+
+def validate_tool_input(
+    tool_name: ToolName,
+    arguments: Dict[str, Any],
+) -> BaseModel:
+    """
+    Validate tool arguments using the input model
+    associated with the selected tool.
+    """
+
+    input_model = TOOL_INPUT_MODELS.get(tool_name)
+
+    if input_model is None:
+        raise ValueError(
+            f"Unsupported tool: {tool_name}"
+        )
+
+    return input_model.model_validate(arguments)
