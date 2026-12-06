@@ -1,10 +1,9 @@
 
 import unittest
 from unittest.mock import patch, Mock
-from pydantic import ValidationError
 
 from app.execution.dispatcher import dispatch_tool
-from app.models.tool import ToolName
+from app.models.tool import ToolName, ToolErrorCode
 
 
 class TestToolDispatcher(unittest.TestCase):
@@ -40,6 +39,8 @@ class TestToolDispatcher(unittest.TestCase):
             result.data,
             [{"name": "totalmarks.xlsx"}],
         )
+        self.assertIsNone(result.error_code)
+        self.assertIsNone(result.error_message)
 
     @patch("app.execution.dispatcher.get_tool_handler")
     def test_dispatch_list_directory(self, mock_get_handler):
@@ -60,6 +61,12 @@ class TestToolDispatcher(unittest.TestCase):
         )
 
         self.assertTrue(result.success)
+        self.assertEqual(
+            result.tool_name,
+            ToolName.LIST_DIRECTORY,
+        )
+        self.assertEqual(result.data, [])
+        self.assertIsNone(result.error_code)
 
     @patch(
         "app.execution.dispatcher.ensure_approved_file_path"
@@ -98,20 +105,46 @@ class TestToolDispatcher(unittest.TestCase):
         )
 
         self.assertTrue(result.success)
+        self.assertEqual(
+            result.tool_name,
+            ToolName.GET_FILE_METADATA,
+        )
+        self.assertEqual(
+            result.data["name"],
+            "report.pdf",
+        )
 
     @patch("app.execution.dispatcher.get_tool_handler")
-    def test_invalid_arguments_are_rejected(
+    def test_invalid_arguments_return_failure(
         self,
         mock_get_handler,
     ):
 
-        with self.assertRaises(ValidationError):
-            dispatch_tool(
-                ToolName.LIST_DIRECTORY,
-                {
-                    "folder_name": "system32"
-                },
-            )
+        result = dispatch_tool(
+            ToolName.LIST_DIRECTORY,
+            {
+                "folder_name": "system32"
+            },
+        )
+
+        self.assertFalse(result.success)
+
+        self.assertEqual(
+            result.tool_name,
+            ToolName.LIST_DIRECTORY,
+        )
+
+        self.assertEqual(
+            result.error_code,
+            ToolErrorCode.INVALID_ARGUMENTS,
+        )
+
+        self.assertEqual(
+            result.error_message,
+            "The tool arguments are invalid.",
+        )
+
+        self.assertIsNone(result.data)
 
         mock_get_handler.assert_not_called()
 
@@ -124,26 +157,50 @@ class TestToolDispatcher(unittest.TestCase):
             )
 
     @patch("app.execution.dispatcher.get_tool_handler")
-    def test_handler_exception_propagates(
+    def test_handler_exception_returns_failure(
         self,
         mock_get_handler,
     ):
 
         mock_handler = Mock(
             side_effect=FileNotFoundError(
-                "Test file not found"
+                "Sensitive internal path: C:/Users/Test/missing_file"
             )
         )
 
         mock_get_handler.return_value = mock_handler
 
-        with self.assertRaises(FileNotFoundError):
-            dispatch_tool(
-                ToolName.SEARCH_FILES,
-                {
-                    "filename": "missing_file"
-                },
-            )
+        result = dispatch_tool(
+            ToolName.SEARCH_FILES,
+            {
+                "filename": "missing_file"
+            },
+        )
+
+        self.assertFalse(result.success)
+
+        self.assertEqual(
+            result.tool_name,
+            ToolName.SEARCH_FILES,
+        )
+
+        self.assertEqual(
+            result.error_code,
+            ToolErrorCode.NOT_FOUND,
+        )
+
+        self.assertEqual(
+            result.error_message,
+            "The requested file or folder was not found.",
+        )
+
+        # Ensure internal paths and exception details are not exposed.
+        self.assertNotIn(
+            "C:/Users/Test",
+            result.error_message,
+        )
+
+        self.assertIsNone(result.data)
 
 
 if __name__ == "__main__":

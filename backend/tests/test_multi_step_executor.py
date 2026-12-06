@@ -123,9 +123,14 @@ class TestMultiActionExecutor(unittest.TestCase):
 
         self.assertFalse(results[1].success)
 
-        self.assertIn(
-            "Test failure",
+        self.assertEqual(
+            results[1].error_code.value,
+            "not_found",
+        )
+
+        self.assertEqual(
             results[1].error_message,
+            "The requested file or folder was not found.",
         )
 
         self.assertTrue(results[2].success)

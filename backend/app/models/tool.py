@@ -10,6 +10,13 @@ class ToolName(str, Enum):
     LIST_DIRECTORY = "list_directory"
     GET_FILE_METADATA = "get_file_metadata"
 
+class ToolErrorCode(str, Enum):
+    INVALID_ARGUMENTS = "invalid_arguments"
+    PERMISSION_DENIED = "permission_denied"
+    NOT_FOUND = "not_found"
+    FILESYSTEM_ERROR = "filesystem_error"
+    INTERNAL_ERROR = "internal_error"
+
 
 class FolderName(str, Enum):
     DOCUMENTS = "documents"
@@ -95,6 +102,18 @@ class FileMetadataInput(BaseModel):
 
 
 
+# class ToolResult(BaseModel):
+#     model_config = ConfigDict(extra="forbid")
+
+#     success: bool
+
+#     tool_name: ToolName
+
+#     data: Optional[Any] = None
+
+#     error_message: Optional[str] = None
+
+
 class ToolResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -104,7 +123,10 @@ class ToolResult(BaseModel):
 
     data: Optional[Any] = None
 
+    error_code: Optional[ToolErrorCode] = None
+
     error_message: Optional[str] = None
+
 
 
 

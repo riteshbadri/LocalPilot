@@ -2,9 +2,13 @@
 from typing import List
 
 from app.execution.dispatcher import dispatch_tool
+from app.execution.errors import classify_error
 
 from app.models.task import PlannedAction
-from app.models.tool import ToolResult
+from app.models.tool import (
+    ToolName,
+    ToolResult,
+)
 
 
 def execute_action(
@@ -36,26 +40,42 @@ def execute_actions(
     """
     Execute multiple planned actions sequentially.
 
-    Each action is executed independently.
-    If one action fails, its failure is recorded and
-    execution continues with the remaining actions.
+    An individual action failure does not stop
+    other valid actions from executing.
     """
 
     results = []
 
     for action in actions:
 
+        if not isinstance(action, PlannedAction):
+            raise TypeError(
+                "Every action must be a PlannedAction instance."
+            )
+
         try:
+            normalized_tool_name = ToolName(
+                action.tool_name
+            )
+
+        except (ValueError, TypeError):
+            raise ValueError(
+                "A planned action contains an unsupported tool name."
+            )
+
+        try:
+
             result = execute_action(action)
 
         except Exception as error:
 
-            # Record this action's failure without
-            # stopping the remaining actions.
+            error_code, error_message = classify_error(error)
+
             result = ToolResult(
                 success=False,
-                tool_name=action.tool_name,
-                error_message=str(error),
+                tool_name=normalized_tool_name,
+                error_code=error_code,
+                error_message=error_message,
             )
 
         results.append(result)
