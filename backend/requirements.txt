@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+pydantic
+python-dotenv
+# PyGetWindow
+# PyAutoGUI
+send2trash
