@@ -9,6 +9,7 @@ from app.execution.tool_registry import (
 
 from app.automation.file_system import (
     search_files,
+    search_directories,
     list_directory,
     get_file_metadata,
 )
@@ -24,6 +25,13 @@ class TestToolRegistry(unittest.TestCase):
         )
 
         self.assertIs(handler, search_files)
+
+    def test_search_directories_is_registered(self):
+        handler = get_tool_handler(
+            ToolName.SEARCH_DIRECTORIES
+        )
+
+        self.assertIs(handler, search_directories)
 
     def test_list_directory_is_registered(self):
         handler = get_tool_handler(
@@ -46,6 +54,7 @@ class TestToolRegistry(unittest.TestCase):
             set(registered_tools),
             {
                 ToolName.SEARCH_FILES,
+                ToolName.SEARCH_DIRECTORIES,
                 ToolName.LIST_DIRECTORY,
                 ToolName.GET_FILE_METADATA,
             }
@@ -64,6 +73,13 @@ class TestToolRegistry(unittest.TestCase):
         self.assertTrue(
             is_tool_registered(
                 ToolName.SEARCH_FILES
+            )
+        )
+
+    def test_search_directories_is_registered_check(self):
+        self.assertTrue(
+            is_tool_registered(
+                ToolName.SEARCH_DIRECTORIES
             )
         )
 

@@ -4,6 +4,7 @@ from typing import Any, Callable, Mapping, Tuple
 
 from app.automation.file_system import (
     search_files,
+    search_directories,
     list_directory,
     get_file_metadata,
 )
@@ -26,6 +27,8 @@ TOOL_REGISTRY: Mapping[
 ] = MappingProxyType({
 
     ToolName.SEARCH_FILES: search_files,
+
+    ToolName.SEARCH_DIRECTORIES: search_directories,
 
     ToolName.LIST_DIRECTORY: list_directory,
 

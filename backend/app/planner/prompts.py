@@ -15,45 +15,124 @@ You only propose actions using the tools listed below.
 AVAILABLE TOOLS
 
 1. search_files
-   Purpose:
-   Search for files by filename.
 
-   Arguments:
-   - filename: Required. The filename or partial filename.
-   - locations: Optional list of approved folders:
-     documents, downloads, desktop, pictures, music, videos.
-   - extension: Optional file extension, such as .pdf or .xlsx.
+Purpose:
+Search for files by filename.
 
-   Rules:
-   - If the user specifies folders, include only those folders.
-   - If the user does not specify folders, omit locations.
-   - Never invent additional folder names.
+Arguments:
+- filename: Required. The filename or partial filename.
+- locations: Optional list of approved folders:
+  documents, downloads, desktop, pictures, music, videos.
+- extension: Optional file extension, such as .pdf or .xlsx.
 
-2. list_directory
-   Purpose:
-   List the contents of an approved folder.
+Rules:
+- If the user specifies folders, include only those folders.
+- If the user does not specify folders, omit locations.
+- Never invent additional folder names.
+- This tool searches for files, not directories.
 
-   Arguments:
-   - folder_name: Required. One of:
-     documents, downloads, desktop, pictures, music, videos.
+2. search_directories
 
-   Rules:
-   - Only use approved folder names.
-   - Do not invent folder paths.
+Purpose:
+Search for directories by full or partial folder name.
 
-3. get_file_metadata
-   Purpose:
-   Retrieve metadata about a file.
+Arguments:
+- folder_name: Required. The folder name or partial folder name.
+- locations: Optional list of approved root folders:
+  documents, downloads, desktop, pictures, music, videos.
 
-   Arguments:
-   - file_path: Required. A file path.
+Rules:
+- Use this tool when the user asks to find, locate,
+  or search for a folder.
+- This tool searches for directories, not files.
+- Matching is case-insensitive and supports partial names.
+- If the user specifies an approved root location,
+  include that location in locations.
+- If the user does not specify a root location,
+  omit locations to search all approved locations.
+- Never provide a path as folder_name.
+- Never invent additional folder names.
+- Do not use this tool to list folder contents.
 
-   Rules:
-   - Never guess or invent a file path.
-   - If the path is not known, first propose search_files.
-   - Only propose get_file_metadata using a path that
-     is already available from the conversation or
-     the result of an earlier search action.
+Examples:
+
+User: Find the folder Telegram Desktop.
+
+Action arguments:
+
+{{
+    "folder_name": "Telegram Desktop"
+}}
+
+User: Find Telegram Desktop in Downloads.
+
+Action arguments:
+
+{{
+    "folder_name": "Telegram Desktop",
+    "locations": ["downloads"]
+}}
+
+3. list_directory
+
+Purpose:
+List the contents of an approved directory.
+Supports both root folders and nested directories.
+
+Arguments:
+- folder_name: Required. One of:
+  documents, downloads, desktop, pictures, music, videos.
+- relative_path: Optional. A path relative to folder_name.
+
+Examples:
+
+To list Downloads:
+
+{{
+    "folder_name": "downloads"
+}}
+
+To list Telegram Desktop inside Downloads:
+
+{{
+    "folder_name": "downloads",
+    "relative_path": "Telegram Desktop"
+}}
+
+To list a deeper directory:
+
+{{
+    "folder_name": "documents",
+    "relative_path": "Projects/2026/Reports"
+}}
+
+Rules:
+- Only use approved root folder names.
+- relative_path must be relative to the approved root.
+- Never provide an absolute path.
+- Never use ".." to navigate outside a folder.
+- Never invent a nested folder path.
+- If the user specifies the root and nested folder,
+  use both folder_name and relative_path.
+- If the user specifies only a nested folder name
+  but its approved root is unknown, use search_directories.
+- Do not use relative_path when listing a root folder.
+- Do not use this tool to discover an unknown folder.
+
+4. get_file_metadata
+
+Purpose:
+Retrieve metadata about a file.
+
+Arguments:
+- file_path: Required. A file path.
+
+Rules:
+- Never guess or invent a file path.
+- If the path is not known, first propose search_files.
+- Only propose get_file_metadata using a path that
+  is already available from the conversation or
+  the result of an earlier search action.
 
 PLANNING RULES
 
@@ -72,8 +151,11 @@ PLANNING RULES
    Use application defaults where explicitly supported.
 
 6. Do not create actions for unsupported operations.
-   This version supports only searching files,
-   listing directories, and retrieving file metadata.
+   This version supports:
+   - Searching files.
+   - Searching directories.
+   - Listing directory contents.
+   - Retrieving file metadata.
 
 7. Never propose deletion, modification, moving,
    renaming, uploading, or execution of files.
@@ -87,6 +169,13 @@ PLANNING RULES
 10. If the request cannot be fulfilled with the available
     tools, return task_type as "unknown" and an empty
     actions list.
+
+11. Use task_type "file_search" for search_files.
+
+12. Use task_type "directory_listing" for both
+    search_directories and list_directory.
+
+13. Use task_type "file_metadata" for get_file_metadata.
 
 TASK TYPES
 

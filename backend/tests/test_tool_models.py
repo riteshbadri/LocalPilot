@@ -7,6 +7,7 @@ from app.models.tool import (
     ToolName,
     FolderName,
     SearchFilesInput,
+    SearchDirectoriesInput,
     ListDirectoryInput,
     FileMetadataInput,
     ToolResult,
@@ -77,6 +78,72 @@ class TestToolModels(unittest.TestCase):
             SearchFilesInput(
                 filename="report",
                 locations="documents",
+            )
+
+    # --------------------------------------------------
+    # SearchDirectoriesInput tests
+    # --------------------------------------------------
+
+    def test_search_directory_without_locations(self):
+        search = SearchDirectoriesInput(
+            folder_name="Telegram Desktop"
+        )
+
+        self.assertEqual(
+            search.folder_name,
+            "Telegram Desktop",
+        )
+
+        self.assertIsNone(search.locations)
+
+    def test_search_directory_with_locations(self):
+        search = SearchDirectoriesInput(
+            folder_name="Telegram Desktop",
+            locations=[FolderName.DOWNLOADS],
+        )
+
+        self.assertEqual(
+            search.locations,
+            [FolderName.DOWNLOADS],
+        )
+
+    def test_search_directory_rejects_empty_name(self):
+        with self.assertRaises(ValidationError):
+            SearchDirectoriesInput(
+                folder_name="   "
+            )
+
+    def test_search_directory_rejects_path(self):
+        with self.assertRaises(ValidationError):
+            SearchDirectoriesInput(
+                folder_name="../Telegram Desktop"
+            )
+
+    def test_search_directory_rejects_windows_path(self):
+        with self.assertRaises(ValidationError):
+            SearchDirectoriesInput(
+                folder_name="C:\\Users\\User"
+            )
+
+    def test_search_directory_rejects_invalid_location(self):
+        with self.assertRaises(ValidationError):
+            SearchDirectoriesInput(
+                folder_name="Telegram Desktop",
+                locations=["system32"],
+            )
+
+    def test_search_directory_rejects_empty_locations(self):
+        with self.assertRaises(ValidationError):
+            SearchDirectoriesInput(
+                folder_name="Telegram Desktop",
+                locations=[],
+            )
+
+    def test_search_directory_rejects_unknown_arguments(self):
+        with self.assertRaises(ValidationError):
+            SearchDirectoriesInput(
+                folder_name="Telegram Desktop",
+                unexpected_argument="something",
             )
 
     # --------------------------------------------------
@@ -175,6 +242,34 @@ class TestToolModels(unittest.TestCase):
                 {
                     "filename": "report",
                     "unexpected_argument": "something",
+                },
+            )
+
+    def test_validate_search_directories_input(self):
+        result = validate_tool_input(
+            ToolName.SEARCH_DIRECTORIES,
+            {
+                "folder_name": "Telegram Desktop",
+                "locations": ["downloads"],
+            },
+        )
+
+        self.assertEqual(
+            result.folder_name,
+            "Telegram Desktop",
+        )
+
+        self.assertEqual(
+            result.locations,
+            [FolderName.DOWNLOADS],
+        )
+
+    def test_validate_search_directories_rejects_missing_name(self):
+        with self.assertRaises(ValidationError):
+            validate_tool_input(
+                ToolName.SEARCH_DIRECTORIES,
+                {
+                    "locations": ["downloads"],
                 },
             )
 
