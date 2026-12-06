@@ -1,3 +1,4 @@
+
 from typing import List, Optional
 from uuid import uuid4
 
@@ -25,6 +26,9 @@ class PlannerActionOutput(BaseModel):
 
     action_key is a temporary, human-readable reference.
     The application generates the actual UUID.
+
+    directory_listing_from identifies the SEARCH_DIRECTORIES
+    action whose result will supply a listing location.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -52,14 +56,21 @@ class PlannerActionOutput(BaseModel):
         default_factory=list,
     )
 
+    # Symbolic reference to the directory search that supplies
+    # the location for this LIST_DIRECTORY action.
+    directory_listing_from: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-zA-Z][a-zA-Z0-9_-]{0,63}$",
+    )
+
     @field_validator("depends_on")
     @classmethod
     def validate_dependencies(cls, values):
-
         normalized = []
 
         for value in values:
-
             value = value.strip()
 
             if not value:
@@ -125,7 +136,8 @@ def plan_task(user_request: str) -> TaskPlan:
     validated TaskPlan model.
 
     The LLM supplies temporary action references.
-    The application generates UUIDs and resolves dependencies.
+    The application generates UUIDs and resolves dependencies
+    and directory-listing source references.
     """
 
     user_request = user_request.strip()
@@ -152,7 +164,6 @@ def plan_task(user_request: str) -> TaskPlan:
     action_keys = []
 
     for index, action in enumerate(result.actions):
-
         # Backward compatibility:
         # older planner responses may not contain action_key.
         action_key = (
@@ -178,7 +189,7 @@ def plan_task(user_request: str) -> TaskPlan:
     }
 
     # --------------------------------------------------------
-    # STEP 3: Resolve symbolic dependencies into UUIDs.
+    # STEP 3: Resolve dependencies and result bindings.
     # --------------------------------------------------------
 
     planned_actions = []
@@ -187,11 +198,9 @@ def plan_task(user_request: str) -> TaskPlan:
         action_keys,
         result.actions,
     ):
-
         resolved_dependencies = []
 
         for dependency_key in action.depends_on:
-
             if dependency_key not in action_id_map:
                 raise ValueError(
                     f"Planner action '{action_key}' depends on "
@@ -202,6 +211,19 @@ def plan_task(user_request: str) -> TaskPlan:
                 action_id_map[dependency_key]
             )
 
+        directory_listing_source_id = None
+
+        if action.directory_listing_from is not None:
+            source_key = action.directory_listing_from
+
+            if source_key not in action_id_map:
+                raise ValueError(
+                    f"Planner action '{action_key}' references "
+                    f"unknown directory search action '{source_key}'."
+                )
+
+            directory_listing_source_id = action_id_map[source_key]
+
         planned_actions.append(
             PlannedAction(
                 action_id=action_id_map[action_key],
@@ -209,6 +231,7 @@ def plan_task(user_request: str) -> TaskPlan:
                 description=action.description,
                 arguments=action.arguments,
                 depends_on=resolved_dependencies,
+                directory_listing_from=directory_listing_source_id,
             )
         )
 

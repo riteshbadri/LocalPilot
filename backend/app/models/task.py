@@ -1,3 +1,4 @@
+
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, List, Dict, Optional
@@ -50,7 +51,6 @@ class PlannedAction(BaseModel):
     )
 
     action_id: UUID = Field(default_factory=uuid4)
-
     tool_name: ToolName
 
     description: str = Field(
@@ -67,8 +67,38 @@ class PlannedAction(BaseModel):
         default_factory=list,
     )
 
+    # For LIST_DIRECTORY only:
+    # identifies the SEARCH_DIRECTORIES action whose trusted
+    # result will provide folder_name and relative_path.
+    directory_listing_from: Optional[UUID] = None
+
     @model_validator(mode="after")
     def validate_arguments(self):
+        if self.directory_listing_from is not None:
+            if self.tool_name != ToolName.LIST_DIRECTORY:
+                raise ValueError(
+                    "directory_listing_from can only be used "
+                    "with the LIST_DIRECTORY tool."
+                )
+
+            if self.directory_listing_from not in self.depends_on:
+                raise ValueError(
+                    "The directory search used for listing must "
+                    "also be declared as an action dependency."
+                )
+
+            if self.arguments:
+                raise ValueError(
+                    "A result-bound LIST_DIRECTORY action must "
+                    "not provide arguments. Its location is "
+                    "resolved from the trusted search result."
+                )
+
+            # Arguments are intentionally incomplete at planning
+            # time. The executor will construct and validate the
+            # complete LIST_DIRECTORY action after the search.
+            return self
+
         validated_input = validate_tool_input(
             tool_name=self.tool_name,
             arguments=self.arguments,
@@ -105,7 +135,6 @@ class TaskPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_action_dependencies(self):
-
         action_ids = [
             action.action_id
             for action in self.actions
@@ -119,9 +148,13 @@ class TaskPlan(BaseModel):
 
         known_action_ids = set(action_ids)
 
-        # Validate that all dependency references exist.
-        for action in self.actions:
+        actions_by_id = {
+            action.action_id: action
+            for action in self.actions
+        }
 
+        # Validate dependency references and result bindings.
+        for action in self.actions:
             if action.action_id in action.depends_on:
                 raise ValueError(
                     f"Action {action.action_id} cannot depend on itself."
@@ -133,11 +166,27 @@ class TaskPlan(BaseModel):
                 )
 
             for dependency_id in action.depends_on:
-
                 if dependency_id not in known_action_ids:
                     raise ValueError(
                         f"Action {action.action_id} depends on "
                         f"unknown action {dependency_id}."
+                    )
+
+            if action.directory_listing_from is not None:
+                source_action = actions_by_id.get(
+                    action.directory_listing_from
+                )
+
+                if source_action is None:
+                    raise ValueError(
+                        "The directory listing source action "
+                        "does not exist in this task plan."
+                    )
+
+                if source_action.tool_name != ToolName.SEARCH_DIRECTORIES:
+                    raise ValueError(
+                        "A directory listing can only bind to "
+                        "a SEARCH_DIRECTORIES action."
                     )
 
         # Detect circular dependencies using depth-first search.
@@ -150,7 +199,6 @@ class TaskPlan(BaseModel):
         currently_visiting = set()
 
         def visit(action_id: UUID):
-
             if action_id in currently_visiting:
                 raise ValueError(
                     "Circular action dependencies detected."
@@ -174,9 +222,7 @@ class TaskPlan(BaseModel):
 
     @model_validator(mode="after")
     def validate_chaining_intent(self):
-
         if self.list_directory_after_search:
-
             search_actions = [
                 action
                 for action in self.actions
@@ -199,11 +245,8 @@ class TaskState(BaseModel):
     )
 
     task_id: UUID = Field(default_factory=uuid4)
-
     request: TaskRequest
-
     status: TaskStatus = TaskStatus.PENDING
-
     plan: Optional[TaskPlan] = None
 
     results: List[Dict[str, Any]] = Field(

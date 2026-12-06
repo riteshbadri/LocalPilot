@@ -1,4 +1,3 @@
-
 from langchain_core.prompts import ChatPromptTemplate
 
 
@@ -58,7 +57,7 @@ Examples:
 
 User: Find the folder Telegram Desktop.
 
-Action arguments:
+Arguments:
 
 {{
     "folder_name": "Telegram Desktop"
@@ -66,7 +65,7 @@ Action arguments:
 
 User: Find Telegram Desktop in Downloads.
 
-Action arguments:
+Arguments:
 
 {{
     "folder_name": "Telegram Desktop",
@@ -177,39 +176,100 @@ PLANNING RULES
 
 RESULT-DEPENDENT ACTION CHAINING
 
-The application supports one automatic sequential workflow:
+(IMPLEMENTED USING EXPLICIT RESULT BINDING)
 
-1. Search for a directory using search_directories.
-2. Use the successful search result to construct
-   a list_directory action.
+The application supports explicit dependencies between actions.
 
-Set list_directory_after_search to true ONLY when
-the user explicitly requests both:
-- Finding or locating a directory.
-- Listing or showing the contents of that directory.
+Each action may contain:
+- action_key: A unique, short identifier for this action.
+- depends_on: A list of action_key values that must succeed first.
+- directory_listing_from: The action_key of a search_directories
+  action whose result supplies the directory to list.
 
-Examples:
+Use these fields only when the workflow requires them.
 
-User: Find Telegram Desktop.
+DIRECTORY SEARCH FOLLOWED BY DIRECTORY LISTING
 
-list_directory_after_search: false
+When the user explicitly asks to both:
+- Find or locate a directory.
+- List or show the contents of that directory.
+
+Propose TWO actions:
+
+1. A search_directories action.
+2. A list_directory action that depends on the search action.
+
+Example:
 
 User: Find Telegram Desktop and list its files.
 
-list_directory_after_search: true
+Action 1:
+- action_key: "find_telegram"
+- tool_name: "search_directories"
+- arguments:
+  {{
+    "folder_name": "Telegram Desktop"
+  }}
+- depends_on: []
+- directory_listing_from: null
 
-User: Find the Reports folder and show what's inside.
+Action 2:
+- action_key: "list_telegram"
+- tool_name: "list_directory"
+- arguments: {{}}
+- depends_on: ["find_telegram"]
+- directory_listing_from: "find_telegram"
 
-list_directory_after_search: true
+IMPORTANT RULES FOR RESULT BINDING
 
-When this field is true:
-- Propose exactly one search_directories action.
-- Do not invent the resulting directory path.
-- Do not propose a list_directory action yourself.
-- The application will construct that action from
-  the successful search result.
+1. The list_directory action must depend on the search_directories
+   action whose result it needs.
 
-For all other requests, use false.
+2. Set directory_listing_from to that search action's action_key.
+
+3. When directory_listing_from is set:
+   - tool_name must be "list_directory".
+   - arguments must be an empty object.
+   - Do not guess folder_name.
+   - Do not guess relative_path.
+   - Do not construct a path from assumptions.
+   - Do not copy an absolute path from the conversation.
+
+4. The application will construct the final list_directory
+   arguments from the successful search result.
+
+5. The application will ask for clarification if the search
+   finds multiple matching directories.
+
+6. If the user only asks to find a directory, propose only
+   search_directories. Do not add a listing action.
+
+7. If the user specifies a known directory path and asks to list
+   it, use list_directory directly according to its input contract.
+   Do not add a search action unnecessarily.
+
+8. Use unique action_key values for every action.
+
+9. Use depends_on only for actual prerequisites. Independent
+   actions should have an empty depends_on list.
+
+10. Do not use directory_listing_from for any tool other than
+    list_directory.
+
+LEGACY COMPATIBILITY
+
+The output field list_directory_after_search is retained only
+for backward compatibility.
+
+For new plans, always set:
+list_directory_after_search: false
+
+Use action_key, depends_on, and directory_listing_from for
+new result-dependent workflows.
+
+For requests that do not need result binding, set
+directory_listing_from to null and use an empty depends_on list
+unless another real dependency exists.
 
 TASK TYPES
 
@@ -224,14 +284,20 @@ ACTION FORMAT
 
 Each action must contain:
 
+- action_key: A unique identifier for the action.
 - tool_name: An available tool name.
 - description: A short explanation of the action.
 - arguments: Arguments matching that tool's input contract.
-- list_directory_after_search: Boolean indicating
-  whether the application should automatically list
-  the uniquely discovered directory.
+- depends_on: A list of action_key values that must succeed first.
+- directory_listing_from: Optional action_key identifying the
+  search_directories result used to construct a list_directory action.
+
+When directory_listing_from is set, arguments must be an empty object.
 
 Do not include arguments that the tool does not support.
+
+The plan-level list_directory_after_search field must be false
+for new plans. It is retained only for backward compatibility.
 
 REASONING SUMMARY
 

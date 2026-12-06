@@ -1,4 +1,3 @@
-
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import (
     Dict,
@@ -24,24 +23,15 @@ from app.models.tool import (
 )
 
 
-# Maximum number of independent actions
-# allowed to execute concurrently.
 MAX_WORKERS = 4
 
 
-def execute_action(
-    action: PlannedAction,
-) -> ToolResult:
-    """
-    Execute one validated PlannedAction.
-    """
+def execute_action(action: PlannedAction) -> ToolResult:
+    """Execute one validated PlannedAction."""
 
     if not isinstance(action, PlannedAction):
-        raise TypeError(
-            "Expected a PlannedAction instance."
-        )
+        raise TypeError("Expected a PlannedAction instance.")
 
-    # Revalidate the action before execution.
     validated_action = PlannedAction.model_validate(
         action.model_dump(mode="python")
     )
@@ -56,10 +46,7 @@ def _execute_action_safely(
     action: PlannedAction,
     tool_name: ToolName,
 ) -> ToolResult:
-    """
-    Execute one action and convert unexpected exceptions
-    into structured ToolResult failures.
-    """
+    """Execute an action and convert unexpected exceptions into failures."""
 
     try:
         return execute_action(action)
@@ -78,26 +65,18 @@ def _execute_action_safely(
 def _validate_actions(
     actions: List[PlannedAction],
 ) -> List[Tuple[PlannedAction, ToolName]]:
-    """
-    Validate every action before execution begins.
-
-    This prevents malformed actions from being discovered
-    only after other actions have already started.
-    """
+    """Validate every action before execution begins."""
 
     validated_actions = []
 
     for action in actions:
-
         if not isinstance(action, PlannedAction):
             raise TypeError(
                 "Every action must be a PlannedAction instance."
             )
 
         try:
-            normalized_tool_name = ToolName(
-                action.tool_name
-            )
+            normalized_tool_name = ToolName(action.tool_name)
 
         except (ValueError, TypeError):
             raise ValueError(
@@ -114,24 +93,11 @@ def _validate_actions(
 def _validate_dependency_graph(
     actions: List[PlannedAction],
 ) -> Dict[UUID, PlannedAction]:
-    """
-    Validate action IDs and dependency relationships.
-
-    Checks:
-    - Duplicate action IDs.
-    - Unknown dependency IDs.
-    - Self-dependencies.
-    - Duplicate dependencies.
-    - Circular dependencies.
-
-    Returns a mapping of action_id -> PlannedAction.
-    """
+    """Validate action IDs and dependency relationships."""
 
     actions_by_id: Dict[UUID, PlannedAction] = {}
 
-    # Build the action lookup.
     for action in actions:
-
         if action.action_id in actions_by_id:
             raise ValueError(
                 "Duplicate action IDs are not allowed."
@@ -139,16 +105,13 @@ def _validate_dependency_graph(
 
         actions_by_id[action.action_id] = action
 
-    # Validate dependency references.
     for action in actions:
-
         if len(action.depends_on) != len(set(action.depends_on)):
             raise ValueError(
                 "Duplicate action dependencies are not allowed."
             )
 
         for dependency_id in action.depends_on:
-
             if dependency_id not in actions_by_id:
                 raise ValueError(
                     "An action references an unknown dependency."
@@ -159,12 +122,10 @@ def _validate_dependency_graph(
                     "An action cannot depend on itself."
                 )
 
-    # Detect cycles using depth-first search.
     visited: Set[UUID] = set()
     active: Set[UUID] = set()
 
     def visit(action_id: UUID) -> None:
-
         if action_id in active:
             raise ValueError(
                 "Circular action dependencies detected."
@@ -192,21 +153,14 @@ def _validate_dependency_graph(
 def _execute_actions_in_parallel(
     actions: List[PlannedAction],
 ) -> List[ToolResult]:
-    """
-    Execute a group of independent actions concurrently.
-
-    Results are returned in the original group order,
-    regardless of the order in which actions finish.
-    """
+    """Execute independent actions concurrently, preserving input order."""
 
     if not actions:
         return []
 
     validated_actions = _validate_actions(actions)
 
-    # Avoid creating a thread pool for a single action.
     if len(validated_actions) == 1:
-
         action, tool_name = validated_actions[0]
 
         return [
@@ -221,7 +175,6 @@ def _execute_actions_in_parallel(
         len(validated_actions),
     )
 
-    # Allocate result slots using original action positions.
     ordered_results: List[Optional[ToolResult]] = [
         None
     ] * len(validated_actions)
@@ -233,11 +186,9 @@ def _execute_actions_in_parallel(
 
         future_to_index = {}
 
-        # Submit independent actions concurrently.
         for index, (action, tool_name) in enumerate(
             validated_actions
         ):
-
             future = executor.submit(
                 _execute_action_safely,
                 action,
@@ -246,18 +197,13 @@ def _execute_actions_in_parallel(
 
             future_to_index[future] = index
 
-        # Collect completed actions.
         for future in as_completed(future_to_index):
-
             index = future_to_index[future]
-
             ordered_results[index] = future.result()
 
-    # Ensure every action produced a result.
     results = []
 
     for result in ordered_results:
-
         if result is None:
             raise RuntimeError(
                 "An action completed without producing a result."
@@ -271,10 +217,7 @@ def _execute_actions_in_parallel(
 def _create_dependency_failure_result(
     action: PlannedAction,
 ) -> ToolResult:
-    """
-    Create a failure result when an action cannot execute
-    because one or more prerequisite actions failed.
-    """
+    """Create a failure result when a prerequisite fails."""
 
     return ToolResult(
         success=False,
@@ -287,31 +230,91 @@ def _create_dependency_failure_result(
     )
 
 
+def _resolve_bound_action(
+    action: PlannedAction,
+    results_by_id: Dict[UUID, ToolResult],
+) -> Tuple[Optional[PlannedAction], Optional[ToolResult]]:
+    """
+    Resolve a result-bound directory listing action.
+
+    Only the successful search result can supply the directory path.
+    Planner-provided arguments are never used for a bound action.
+    """
+
+    source_action_id = action.directory_listing_from
+
+    if source_action_id is None:
+        return action, None
+
+    search_result = results_by_id.get(source_action_id)
+
+    if search_result is None:
+        return None, ToolResult(
+            success=False,
+            tool_name=ToolName.LIST_DIRECTORY,
+            error_code=ToolErrorCode.INTERNAL_ERROR,
+            error_message=(
+                "The required directory search result is unavailable."
+            ),
+        )
+
+    try:
+        generated_action = create_directory_listing_action(
+            search_result
+        )
+
+        if generated_action is None:
+            return None, ToolResult(
+                success=False,
+                tool_name=ToolName.LIST_DIRECTORY,
+                error_code=ToolErrorCode.NOT_FOUND,
+                error_message=(
+                    "No matching directory was found, so its "
+                    "contents could not be listed."
+                ),
+            )
+
+        resolved_action = PlannedAction(
+            action_id=action.action_id,
+            tool_name=ToolName.LIST_DIRECTORY,
+            description=action.description,
+            arguments=generated_action.arguments,
+            depends_on=[],
+            directory_listing_from=None,
+        )
+
+        return resolved_action, None
+
+    except DirectoryMatchAmbiguousError:
+        raise
+
+    except Exception as error:
+        error_code, error_message = classify_error(error)
+
+        return None, ToolResult(
+            success=False,
+            tool_name=ToolName.LIST_DIRECTORY,
+            error_code=error_code,
+            error_message=error_message,
+        )
+
+
 def _execute_actions_with_dependencies(
     actions: List[PlannedAction],
 ) -> List[ToolResult]:
     """
     Execute actions in dependency-aware parallel batches.
 
-    An action becomes eligible only after all dependencies
+    Result-bound actions are resolved only after their dependencies
     have completed successfully.
-
-    Independent actions execute concurrently.
-
-    If a dependency fails, dependent actions are skipped.
-    Unrelated actions continue executing.
-
-    Final results preserve the original planned-action order.
     """
 
     if not actions:
         return []
 
     validated_actions = _validate_actions(actions)
-
     actions_by_id = _validate_dependency_graph(actions)
 
-    # Store results using application-generated action IDs.
     results_by_id: Dict[UUID, ToolResult] = {}
 
     pending_ids: Set[UUID] = {
@@ -321,11 +324,10 @@ def _execute_actions_with_dependencies(
 
     while pending_ids:
 
-        # Identify actions blocked by failed prerequisites.
         blocked_ids = []
 
+        # Identify actions whose dependencies have failed.
         for action_id in pending_ids:
-
             action = actions_by_id[action_id]
 
             dependency_results = [
@@ -351,7 +353,6 @@ def _execute_actions_with_dependencies(
 
         # Mark blocked actions without executing their tools.
         for action_id in blocked_ids:
-
             action = actions_by_id[action_id]
 
             results_by_id[action_id] = (
@@ -360,32 +361,24 @@ def _execute_actions_with_dependencies(
 
             pending_ids.remove(action_id)
 
-        # Important:
-        # Recalculate dependencies after marking blocked actions.
-        # This propagates failures through multi-level chains.
         if blocked_ids:
             continue
 
-        # Find actions whose dependencies have all succeeded.
+        # Identify actions whose dependencies have all succeeded.
         ready_actions = []
 
-        for action, tool_name in validated_actions:
-
+        for action, _ in validated_actions:
             if action.action_id not in pending_ids:
                 continue
-
-            dependencies = action.depends_on
 
             if all(
                 dependency_id in results_by_id
                 and results_by_id[dependency_id].success
-                for dependency_id in dependencies
+                for dependency_id in action.depends_on
             ):
                 ready_actions.append(action)
 
-        # No remaining action can execute.
         if not ready_actions:
-
             if pending_ids:
                 raise RuntimeError(
                     "Unable to resolve remaining action dependencies."
@@ -393,20 +386,65 @@ def _execute_actions_with_dependencies(
 
             break
 
-        # Execute currently eligible actions concurrently.
+        executable_actions = []
+
+        # Resolve result-bound actions before execution.
+        for action in ready_actions:
+            try:
+                resolved_action, resolution_failure = (
+                    _resolve_bound_action(
+                        action,
+                        results_by_id,
+                    )
+                )
+
+            except DirectoryMatchAmbiguousError as error:
+                error.execution_results = [
+                    results_by_id[planned_action.action_id]
+                    for planned_action in actions
+                    if planned_action.action_id in results_by_id
+                ]
+
+                raise
+
+            if resolution_failure is not None:
+                results_by_id[action.action_id] = resolution_failure
+                pending_ids.remove(action.action_id)
+                continue
+
+            if resolved_action is None:
+                results_by_id[action.action_id] = ToolResult(
+                    success=False,
+                    tool_name=ToolName(action.tool_name),
+                    error_code=ToolErrorCode.INTERNAL_ERROR,
+                    error_message=(
+                        "The action could not be resolved for execution."
+                    ),
+                )
+
+                pending_ids.remove(action.action_id)
+                continue
+
+            executable_actions.append(resolved_action)
+
+        # Recalculate dependencies if resolution produced failures.
+        if len(executable_actions) != len(ready_actions):
+            continue
+
+        if not executable_actions:
+            continue
+
         ready_results = _execute_actions_in_parallel(
-            ready_actions
+            executable_actions
         )
 
         for action, result in zip(
-            ready_actions,
+            executable_actions,
             ready_results,
         ):
-
             results_by_id[action.action_id] = result
             pending_ids.remove(action.action_id)
 
-    # Return results in the original plan order.
     return [
         results_by_id[action.action_id]
         for action in actions
@@ -417,19 +455,13 @@ def _execute_actions_sequentially(
     actions: List[PlannedAction],
     list_directory_after_search: bool = False,
 ) -> List[ToolResult]:
-    """
-    Execute actions sequentially.
-
-    Preserves the existing result-dependent directory-listing
-    behaviour.
-    """
+    """Execute actions sequentially using the legacy chaining workflow."""
 
     validated_actions = _validate_actions(actions)
 
     results = []
 
     for action, normalized_tool_name in validated_actions:
-
         result = _execute_action_safely(
             action,
             normalized_tool_name,
@@ -437,30 +469,21 @@ def _execute_actions_sequentially(
 
         results.append(result)
 
-        # Only successful directory searches can trigger
-        # automatic directory listing.
         if (
             list_directory_after_search
             and normalized_tool_name == ToolName.SEARCH_DIRECTORIES
             and result.success
         ):
-
             try:
                 listing_action = create_directory_listing_action(
                     result
                 )
 
             except DirectoryMatchAmbiguousError as error:
-
-                # Preserve the successful search result.
                 error.execution_results = list(results)
-
                 raise
 
             except Exception as error:
-
-                # Preserve the search result and record
-                # the failure to construct the next action.
                 error_code, error_message = classify_error(error)
 
                 results.append(
@@ -474,13 +497,9 @@ def _execute_actions_sequentially(
 
                 continue
 
-            # No listing action is needed when there are
-            # zero matches.
             if listing_action is None:
                 continue
 
-            # Execute the generated action through the
-            # same validation and dispatch pipeline.
             listing_result = _execute_action_safely(
                 listing_action,
                 ToolName.LIST_DIRECTORY,
@@ -498,15 +517,12 @@ def execute_actions(
     """
     Execute multiple planned actions.
 
-    Legacy directory-listing mode:
-        Preserves the existing sequential workflow.
-
-    Normal mode:
-        Uses dependency-aware parallel execution.
+    Legacy mode preserves the old sequential directory-listing
+    workflow. Normal mode uses dependency-aware execution and
+    explicit result binding.
     """
 
     if list_directory_after_search:
-
         validated_actions = _validate_actions(actions)
 
         if any(
