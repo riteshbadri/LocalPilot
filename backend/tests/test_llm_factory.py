@@ -3,7 +3,11 @@ import unittest
 from unittest.mock import patch, MagicMock
 
 from app.planner.config import LLMConfig
-from app.planner.llm_factory import create_chat_model
+from app.planner.llm_factory import (
+    create_chat_model,
+    LLM_TIMEOUT_SECONDS,
+    LLM_MAX_RETRIES,
+)
 
 
 class TestLLMFactory(unittest.TestCase):
@@ -27,6 +31,8 @@ class TestLLMFactory(unittest.TestCase):
             model="openai/gpt-oss-120b",
             api_key="test-api-key",
             temperature=0.0,
+            timeout=30,
+            max_retries=2,
         )
 
         self.assertIs(result, mock_instance)
@@ -70,7 +76,14 @@ class TestLLMFactory(unittest.TestCase):
         create_chat_model()
 
         mock_load_config.assert_called_once()
-        mock_chat_groq.assert_called_once()
+
+        mock_chat_groq.assert_called_once_with(
+            model="openai/gpt-oss-120b",
+            api_key="test-api-key",
+            temperature=0.0,
+            timeout=30,
+            max_retries=2,
+        )
 
     @patch("app.planner.llm_factory.ChatGroq")
     def test_temperature_passed_to_provider(self, mock_chat_groq):
@@ -87,7 +100,15 @@ class TestLLMFactory(unittest.TestCase):
             model="openai/gpt-oss-120b",
             api_key="test-api-key",
             temperature=0.5,
+            timeout=30,
+            max_retries=2,
         )
+
+    def test_timeout_configuration(self):
+        self.assertEqual(LLM_TIMEOUT_SECONDS, 30)
+
+    def test_max_retries_configuration(self):
+        self.assertEqual(LLM_MAX_RETRIES, 2)
 
 
 if __name__ == "__main__":

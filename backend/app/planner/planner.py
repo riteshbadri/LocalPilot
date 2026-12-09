@@ -1,4 +1,5 @@
 
+from functools import lru_cache
 from typing import List, Optional
 from uuid import uuid4
 
@@ -106,16 +107,21 @@ class PlannerOutput(BaseModel):
         max_length=1000,
     )
 
-    # Retained temporarily for compatibility with the existing
-    # directory-search chaining implementation.
+    # Retained temporarily for backward compatibility.
     list_directory_after_search: bool = False
 
 
+@lru_cache(maxsize=1)
 def create_planner() -> Runnable:
     """
-    Create the LangChain planner pipeline.
+    Create and cache the LangChain planner pipeline.
 
     User request -> Prompt -> Groq -> PlannerOutput
+
+    The chain is constructed once and reused for subsequent
+    planning requests.
+
+    Each invocation still sends a new request to the LLM.
     """
 
     chat_model = create_chat_model()
@@ -164,6 +170,7 @@ def plan_task(user_request: str) -> TaskPlan:
     action_keys = []
 
     for index, action in enumerate(result.actions):
+
         # Backward compatibility:
         # older planner responses may not contain action_key.
         action_key = (

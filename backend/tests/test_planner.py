@@ -15,6 +15,13 @@ from app.planner.planner import (
 
 class TestPlanner(unittest.TestCase):
 
+    def setUp(self):
+        # Prevent cached chains from leaking between tests.
+        create_planner.cache_clear()
+
+    def tearDown(self):
+        create_planner.cache_clear()
+
     # --------------------------------------------------
     # Planner pipeline tests
     # --------------------------------------------------
@@ -34,8 +41,14 @@ class TestPlanner(unittest.TestCase):
         mock_build_prompt.return_value = mock_prompt
         mock_prompt.__or__.return_value = expected_chain
 
-        result = create_planner()
+        first_result = create_planner()
+        second_result = create_planner()
 
+        # Both calls must return the same cached chain.
+        self.assertIs(first_result, expected_chain)
+        self.assertIs(second_result, expected_chain)
+
+        # Model and prompt must only be constructed once.
         mock_create_chat_model.assert_called_once()
         mock_build_prompt.assert_called_once()
 
@@ -44,7 +57,40 @@ class TestPlanner(unittest.TestCase):
             method="function_calling",
         )
 
-        self.assertIs(result, expected_chain)
+    @patch("app.planner.planner.build_planner_prompt")
+    @patch("app.planner.planner.create_chat_model")
+    def test_planner_cache_can_be_cleared(
+        self,
+        mock_create_chat_model,
+        mock_build_prompt,
+    ):
+        mock_chat_model = MagicMock()
+        mock_prompt = MagicMock()
+
+        first_chain = MagicMock()
+        second_chain = MagicMock()
+
+        mock_create_chat_model.return_value = mock_chat_model
+        mock_build_prompt.return_value = mock_prompt
+
+        mock_prompt.__or__.side_effect = [
+            first_chain,
+            second_chain,
+        ]
+
+        first_result = create_planner()
+
+        # Explicitly clear the cached chain.
+        create_planner.cache_clear()
+
+        second_result = create_planner()
+
+        self.assertIs(first_result, first_chain)
+        self.assertIs(second_result, second_chain)
+        self.assertIsNot(first_result, second_result)
+
+        self.assertEqual(mock_create_chat_model.call_count, 2)
+        self.assertEqual(mock_build_prompt.call_count, 2)
 
     # --------------------------------------------------
     # Successful planning tests
