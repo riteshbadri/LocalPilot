@@ -10,9 +10,12 @@ from app.execution.tool_registry import (
 from app.automation.file_system import (
     search_files,
     search_directories,
+    open_directory,
     list_directory,
     get_file_metadata,
 )
+from app.automation.applications import search_applications, launch_application
+from app.automation.windows import discover_open_windows
 
 from app.models.tool import ToolName
 
@@ -33,6 +36,9 @@ class TestToolRegistry(unittest.TestCase):
 
         self.assertIs(handler, search_directories)
 
+    def test_open_directory_is_registered(self):
+        self.assertIs(get_tool_handler(ToolName.OPEN_DIRECTORY), open_directory)
+
     def test_list_directory_is_registered(self):
         handler = get_tool_handler(
             ToolName.LIST_DIRECTORY
@@ -47,17 +53,25 @@ class TestToolRegistry(unittest.TestCase):
 
         self.assertIs(handler, get_file_metadata)
 
+    def test_application_tools_are_registered(self):
+        self.assertIs(
+            get_tool_handler(ToolName.SEARCH_APPLICATIONS),
+            search_applications,
+        )
+        self.assertIs(
+            get_tool_handler(ToolName.LAUNCH_APPLICATION),
+            launch_application,
+        )
+
     def test_all_expected_tools_are_registered(self):
         registered_tools = get_registered_tools()
 
-        self.assertEqual(
-            set(registered_tools),
-            {
-                ToolName.SEARCH_FILES,
-                ToolName.SEARCH_DIRECTORIES,
-                ToolName.LIST_DIRECTORY,
-                ToolName.GET_FILE_METADATA,
-            }
+        self.assertEqual(set(registered_tools), set(ToolName))
+
+    def test_open_windows_tool_is_registered(self):
+        self.assertIs(
+            get_tool_handler(ToolName.LIST_OPEN_WINDOWS),
+            discover_open_windows,
         )
 
     def test_unsupported_tool_is_rejected(self):

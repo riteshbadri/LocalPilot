@@ -33,7 +33,7 @@ class TestPlannerFailurePaths(unittest.TestCase):
             "app.planner.planner.create_planner",
             return_value=planner_chain,
         ):
-            return plan_task("Find the requested file")
+            return plan_task("Please handle the requested operation")
 
     def test_unexpected_planner_response_type_is_rejected(self):
         planner_chain = Mock()
@@ -148,7 +148,7 @@ class TestOrchestratorFailurePaths(unittest.TestCase):
 
         self.assertEqual(
             task_state.error_message,
-            "Task planning failed. Please try again.",
+            "Task planning failed. Check the backend terminal for details and verify the Groq API configuration.",
         )
 
         self.assertIsNone(task_state.plan)
@@ -187,7 +187,8 @@ class TestOrchestratorFailurePaths(unittest.TestCase):
             "Task execution could not be completed.",
         )
 
-        self.assertIs(task_state.plan, plan)
+        # Graph validation re-parses the plan before execution.
+        self.assertEqual(task_state.plan, plan)
         self.assertEqual(task_state.results, [])
 
         self.assertNotIn(

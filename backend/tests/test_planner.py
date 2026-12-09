@@ -5,11 +5,13 @@ from unittest.mock import MagicMock, patch
 from pydantic import ValidationError
 
 from app.models.task import TaskPlan, TaskType
+from app.models.tool import ToolName
 from app.planner.planner import (
     PlannerOutput,
     PlannerActionOutput,
     create_planner,
     plan_task,
+    _local_plan,
 )
 
 
@@ -21,6 +23,115 @@ class TestPlanner(unittest.TestCase):
 
     def tearDown(self):
         create_planner.cache_clear()
+
+    def test_common_desktop_requests_are_planned_without_llm(self):
+        expectations = {
+            "open udpates in settings": (ToolName.OPEN_SETTINGS_PAGE, {"page": "windows_update"}),
+            "close notepad": (ToolName.CLOSE_WINDOW, {"window_query": "notepad", "all_matches": False}),
+            "open telegram desktop folder": (ToolName.OPEN_DIRECTORY, {"folder_name": "telegram desktop"}),
+            "where is telegram desktop folder": (ToolName.SEARCH_DIRECTORIES, {"folder_name": "telegram desktop"}),
+            "find document that strats with totalmakrs": (ToolName.SEARCH_FILES, {"filename": "totalmakrs"}),
+            "open virus settings": (ToolName.OPEN_SETTINGS_PAGE, {"page": "windows_security"}),
+            "delete the leetcode todo": (ToolName.DELETE_TODO, {"title": "leetcode", "first": False}),
+            "delete the first point in todo": (ToolName.DELETE_TODO, {"first": True}),
+        }
+        for request, (tool_name, arguments) in expectations.items():
+            with self.subTest(request=request):
+                plan = _local_plan(request)
+                self.assertIsNotNone(plan)
+                self.assertEqual(plan.actions[0].tool_name, tool_name)
+                self.assertEqual(plan.actions[0].arguments, arguments)
+
+    def test_broad_file_and_folder_search_plans_both_actions(self):
+        plan = _local_plan("find all files and directories regarding total marks")
+        self.assertEqual(len(plan.actions), 2)
+        self.assertEqual(
+            [action.tool_name for action in plan.actions],
+            [ToolName.SEARCH_FILES, ToolName.SEARCH_DIRECTORIES],
+        )
+        self.assertEqual(plan.actions[0].arguments["filename"], "total marks")
+        self.assertEqual(plan.actions[1].arguments["folder_name"], "total marks")
+
+    def test_natural_todo_create_delete_and_delete_all_intents(self):
+        cases = {
+            "create a todo named leetcode": (ToolName.ADD_TODO, {"title": "leetcode"}),
+            "add a leetcode todo": (ToolName.ADD_TODO, {"title": "leetcode"}),
+            "delete leetcode todo": (ToolName.DELETE_TODO, {"title": "leetcode"}),
+            "delete all todos": (ToolName.DELETE_ALL_TODOS, {}),
+        }
+        for request, expected in cases.items():
+            with self.subTest(request=request):
+                plan = _local_plan(request)
+                self.assertIsNotNone(plan)
+                self.assertEqual(plan.actions[0].tool_name, expected[0])
+                for key, value in expected[1].items():
+                    self.assertEqual(plan.actions[0].arguments[key], value)
+
+    def test_multi_instance_launch_and_close_all_intents(self):
+        for request in ("open notepad 3 tabs", "open 3 notepad tabs"):
+            with self.subTest(request=request):
+                action = _local_plan(request).actions[0]
+                self.assertEqual(action.tool_name, ToolName.LAUNCH_APPLICATION)
+                self.assertEqual(action.arguments, {"application_name": "notepad", "count": 3})
+        action = _local_plan("close all chrome tabs").actions[0]
+        self.assertEqual(action.tool_name, ToolName.CLOSE_WINDOW)
+        self.assertEqual(action.arguments, {"window_query": "chrome", "all_matches": True})
+        self.assertEqual(
+            _local_plan("close the excel file").actions[0].arguments["window_query"],
+            "excel",
+        )
+
+    def test_close_counts_and_natural_todo_note_shorthand(self):
+        expectations = {
+            "close 2 notepads": ("notepad", 2, False),
+            "close all tabs in brave": ("brave", None, True),
+            "ckose all chrome": ("chrome", None, True),
+        }
+        for request, (query, count, all_matches) in expectations.items():
+            with self.subTest(request=request):
+                action = _local_plan(request).actions[0]
+                self.assertEqual(action.tool_name, ToolName.CLOSE_WINDOW)
+                self.assertEqual(action.arguments["window_query"], query)
+                self.assertEqual(action.arguments.get("count"), count)
+                self.assertEqual(action.arguments["all_matches"], all_matches)
+        for request in (
+            "todo - natural language conversation",
+            "natural language conversation - todo",
+        ):
+            with self.subTest(request=request):
+                action = _local_plan(request).actions[0]
+                self.assertEqual(action.tool_name, ToolName.ADD_TODO)
+                self.assertEqual(action.arguments["title"], "natural language conversation")
+
+    def test_contextual_natural_file_and_multi_application_requests(self):
+        plan = _local_plan("Could you please open 2 tabs of Notepad?")
+        self.assertEqual(plan.actions[0].arguments, {"application_name": "notepad", "count": 2})
+        plan = _local_plan("open chrome and brave")
+        self.assertEqual([item.arguments["application_name"] for item in plan.actions], ["chrome", "brave"])
+        plan = _local_plan("how many photos are there in total")
+        self.assertEqual(plan.actions[0].tool_name, ToolName.COUNT_FILES)
+        self.assertEqual(plan.actions[0].arguments["category"], "photos")
+        plan = _local_plan("how many photos in the Photos folder")
+        self.assertEqual([item.tool_name for item in plan.actions], [ToolName.SEARCH_DIRECTORIES, ToolName.COUNT_FILES])
+        self.assertEqual(plan.actions[1].directory_listing_from, plan.actions[0].action_id)
+        self.assertEqual(_local_plan("create a new text document in desktop").actions[0].arguments,
+                         {"filename": "New Text Document.txt", "location": "desktop"})
+        self.assertEqual(_local_plan("create a new excel file").actions[0].arguments,
+                         {"filename": "New Workbook.xlsx", "location": "documents"})
+        self.assertEqual(_local_plan("open chrome again").actions[0].arguments,
+                         {"application_name": "chrome"})
+
+    def test_contextual_natural_file_and_multi_application_requests(self):
+        plan = _local_plan("Could you please open 2 tabs of Notepad?")
+        self.assertEqual(plan.actions[0].arguments, {"application_name": "notepad", "count": 2})
+        plan = _local_plan("open chrome and brave")
+        self.assertEqual([item.arguments["application_name"] for item in plan.actions], ["chrome", "brave"])
+        plan = _local_plan("how many photos are there in total")
+        self.assertEqual(plan.actions[0].tool_name, ToolName.COUNT_FILES)
+        self.assertEqual(plan.actions[0].arguments["category"], "photos")
+        plan = _local_plan("how many photos in the Photos folder")
+        self.assertEqual([item.tool_name for item in plan.actions], [ToolName.SEARCH_DIRECTORIES, ToolName.COUNT_FILES])
+        self.assertEqual(plan.actions[1].directory_listing_from, plan.actions[0].action_id)
 
     # --------------------------------------------------
     # Planner pipeline tests
@@ -133,6 +244,7 @@ class TestPlanner(unittest.TestCase):
 
         mock_planner.invoke.assert_called_once_with({
             "user_request": "Find totalMarks.xlsx",
+            "conversation_context": "",
         })
 
     # --------------------------------------------------

@@ -1,5 +1,7 @@
 
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from app.execution.action_chaining import (
@@ -101,6 +103,73 @@ class TestTaskRunner(unittest.TestCase):
 
         self.assertEqual(len(updated_task.results), 2)
         self.assertIsNone(updated_task.error_message)
+
+    def test_concurrent_tasks_keep_lifecycle_and_results_isolated(self):
+        tasks = [self.create_task_state(), self.create_task_state()]
+        tasks[0].request.message = "Task one"
+        tasks[1].request.message = "Task two"
+        tasks[0].plan.actions = [
+            PlannedAction(
+                tool_name=ToolName.SEARCH_FILES,
+                description="Find task one file",
+                arguments={"filename": "task_one_file"},
+            )
+        ]
+        tasks[1].plan.actions = [
+            PlannedAction(
+                tool_name=ToolName.SEARCH_FILES,
+                description="Find task two file",
+                arguments={"filename": "task_two_file"},
+            )
+        ]
+
+        barrier = threading.Barrier(2)
+
+        def execute_plan(actions, list_directory_after_search=False):
+            barrier.wait(timeout=5)
+            filename = actions[0].arguments["filename"]
+            return [
+                ToolResult(
+                    success=True,
+                    tool_name=ToolName.SEARCH_FILES,
+                    data=[{"name": filename}],
+                )
+            ]
+
+        with patch(
+            "app.execution.task_runner.execute_actions",
+            side_effect=execute_plan,
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                completed = list(pool.map(execute_task, tasks))
+
+        self.assertEqual(completed, tasks)
+        self.assertNotEqual(tasks[0].task_id, tasks[1].task_id)
+        self.assertTrue(
+            all(task.status == TaskStatus.COMPLETED for task in tasks)
+        )
+        self.assertEqual(
+            [task.results[0]["data"][0]["name"] for task in tasks],
+            ["task_one_file", "task_two_file"],
+        )
+        self.assertTrue(
+            all(task.error_message is None for task in tasks)
+        )
+
+    def test_cancellation_stops_actions_and_marks_task_cancelled(self):
+        task = self.create_task_state()
+
+        updated_task = execute_task(
+            task,
+            cancellation_check=lambda: True,
+        )
+
+        self.assertEqual(updated_task.status, TaskStatus.CANCELLED)
+        self.assertEqual(len(updated_task.results), 2)
+        self.assertTrue(
+            all(not result["success"] for result in updated_task.results)
+        )
+        self.assertEqual(updated_task.error_message, "Task cancelled by user.")
 
     @patch("app.execution.task_runner.execute_actions")
     def test_partial_failure_marks_task_failed(

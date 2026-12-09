@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import (
+    Callable,
     Dict,
     List,
     Optional,
@@ -10,9 +11,12 @@ from uuid import UUID
 
 from app.execution.action_chaining import (
     create_directory_listing_action,
+    create_open_directory_action,
+    create_file_deletion_action,
     DirectoryMatchAmbiguousError,
 )
 from app.execution.dispatcher import dispatch_tool
+from app.agents.agents import agent_for_tool
 from app.execution.errors import classify_error
 
 from app.models.task import PlannedAction
@@ -36,10 +40,8 @@ def execute_action(action: PlannedAction) -> ToolResult:
         action.model_dump(mode="python")
     )
 
-    return dispatch_tool(
-        tool_name=validated_action.tool_name,
-        arguments=validated_action.arguments,
-    )
+    agent = agent_for_tool(validated_action.tool_name)
+    return agent.execute(validated_action, dispatch_tool)
 
 
 def _execute_action_safely(
@@ -243,6 +245,43 @@ def _resolve_bound_action(
 
     source_action_id = action.directory_listing_from
 
+    if source_action_id is None and action.file_deletion_from is not None:
+        source_action_id = action.file_deletion_from
+        search_result = results_by_id.get(source_action_id)
+        if search_result is None:
+            return None, ToolResult(
+                success=False,
+                tool_name=ToolName.DELETE_TO_RECYCLE_BIN,
+                error_code=ToolErrorCode.INTERNAL_ERROR,
+                error_message="The required file search result is unavailable.",
+            )
+        try:
+            generated_action = create_file_deletion_action(
+                search_result,
+                match_index=action.file_deletion_index,
+            )
+            if generated_action is None:
+                return None, ToolResult(
+                    success=False,
+                    tool_name=ToolName.DELETE_TO_RECYCLE_BIN,
+                    error_code=ToolErrorCode.NOT_FOUND,
+                    error_message="No unique matching file was found to delete.",
+                )
+            return PlannedAction(
+                action_id=action.action_id,
+                tool_name=ToolName.DELETE_TO_RECYCLE_BIN,
+                description=action.description,
+                arguments=generated_action.arguments,
+            ), None
+        except Exception as error:
+            error_code, error_message = classify_error(error)
+            return None, ToolResult(
+                success=False,
+                tool_name=ToolName.DELETE_TO_RECYCLE_BIN,
+                error_code=error_code,
+                error_message=error_message,
+            )
+
     if source_action_id is None:
         return action, None
 
@@ -251,7 +290,7 @@ def _resolve_bound_action(
     if search_result is None:
         return None, ToolResult(
             success=False,
-            tool_name=ToolName.LIST_DIRECTORY,
+            tool_name=ToolName(action.tool_name),
             error_code=ToolErrorCode.INTERNAL_ERROR,
             error_message=(
                 "The required directory search result is unavailable."
@@ -259,6 +298,37 @@ def _resolve_bound_action(
         )
 
     try:
+        if action.tool_name == ToolName.OPEN_DIRECTORY:
+            generated_action = create_open_directory_action(search_result)
+            if generated_action is None:
+                return None, ToolResult(
+                    success=False,
+                    tool_name=ToolName.OPEN_DIRECTORY,
+                    error_code=ToolErrorCode.NOT_FOUND,
+                    error_message="No matching folder was found.",
+                )
+            return PlannedAction(
+                action_id=action.action_id,
+                tool_name=ToolName.OPEN_DIRECTORY,
+                description=action.description,
+                arguments=generated_action.arguments,
+            ), None
+
+        if action.tool_name == ToolName.COUNT_FILES:
+            matches = search_result.data
+            if search_result.tool_name != ToolName.SEARCH_DIRECTORIES or not search_result.success or not isinstance(matches, list):
+                raise ValueError("Directory counts require a successful directory search.")
+            if not matches:
+                return None, ToolResult(success=False, tool_name=ToolName.COUNT_FILES, error_code=ToolErrorCode.NOT_FOUND, error_message="No matching folder was found to count.")
+            if len(matches) > 1:
+                raise DirectoryMatchAmbiguousError(match_count=len(matches))
+            match = matches[0]
+            path = match.get("path") if isinstance(match, dict) else None
+            if not isinstance(path, str):
+                raise ValueError("The selected directory result has no trusted path.")
+            arguments = {**action.arguments, "path": path}
+            return PlannedAction(action_id=action.action_id, tool_name=ToolName.COUNT_FILES, description=action.description, arguments=arguments), None
+
         generated_action = create_directory_listing_action(
             search_result
         )
@@ -301,6 +371,7 @@ def _resolve_bound_action(
 
 def _execute_actions_with_dependencies(
     actions: List[PlannedAction],
+    cancellation_check: Optional[Callable[[], bool]] = None,
 ) -> List[ToolResult]:
     """
     Execute actions in dependency-aware parallel batches.
@@ -323,6 +394,18 @@ def _execute_actions_with_dependencies(
     }
 
     while pending_ids:
+
+        if cancellation_check and cancellation_check():
+            for action, _ in validated_actions:
+                if action.action_id in pending_ids:
+                    results_by_id[action.action_id] = ToolResult(
+                        success=False,
+                        tool_name=ToolName(action.tool_name),
+                        error_code=ToolErrorCode.INTERNAL_ERROR,
+                        error_message="Action cancelled by user.",
+                    )
+                    pending_ids.remove(action.action_id)
+            break
 
         blocked_ids = []
 
@@ -434,6 +517,17 @@ def _execute_actions_with_dependencies(
         if not executable_actions:
             continue
 
+        if cancellation_check and cancellation_check():
+            for action in executable_actions:
+                results_by_id[action.action_id] = ToolResult(
+                    success=False,
+                    tool_name=ToolName(action.tool_name),
+                    error_code=ToolErrorCode.INTERNAL_ERROR,
+                    error_message="Action cancelled by user.",
+                )
+                pending_ids.remove(action.action_id)
+            continue
+
         ready_results = _execute_actions_in_parallel(
             executable_actions
         )
@@ -454,6 +548,7 @@ def _execute_actions_with_dependencies(
 def _execute_actions_sequentially(
     actions: List[PlannedAction],
     list_directory_after_search: bool = False,
+    cancellation_check: Optional[Callable[[], bool]] = None,
 ) -> List[ToolResult]:
     """Execute actions sequentially using the legacy chaining workflow."""
 
@@ -462,6 +557,15 @@ def _execute_actions_sequentially(
     results = []
 
     for action, normalized_tool_name in validated_actions:
+        if cancellation_check and cancellation_check():
+            results.append(ToolResult(
+                success=False,
+                tool_name=normalized_tool_name,
+                error_code=ToolErrorCode.INTERNAL_ERROR,
+                error_message="Action cancelled by user.",
+            ))
+            continue
+
         result = _execute_action_safely(
             action,
             normalized_tool_name,
@@ -500,6 +604,15 @@ def _execute_actions_sequentially(
             if listing_action is None:
                 continue
 
+            if cancellation_check and cancellation_check():
+                results.append(ToolResult(
+                    success=False,
+                    tool_name=ToolName.LIST_DIRECTORY,
+                    error_code=ToolErrorCode.INTERNAL_ERROR,
+                    error_message="Action cancelled by user.",
+                ))
+                continue
+
             listing_result = _execute_action_safely(
                 listing_action,
                 ToolName.LIST_DIRECTORY,
@@ -513,6 +626,7 @@ def _execute_actions_sequentially(
 def execute_actions(
     actions: List[PlannedAction],
     list_directory_after_search: bool = False,
+    cancellation_check: Optional[Callable[[], bool]] = None,
 ) -> List[ToolResult]:
     """
     Execute multiple planned actions.
@@ -537,6 +651,10 @@ def execute_actions(
         return _execute_actions_sequentially(
             actions,
             list_directory_after_search=True,
+            cancellation_check=cancellation_check,
         )
 
-    return _execute_actions_with_dependencies(actions)
+    return _execute_actions_with_dependencies(
+        actions,
+        cancellation_check=cancellation_check,
+    )

@@ -2,6 +2,8 @@
 import os
 import re
 import winreg
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from pathlib import Path
 from datetime import datetime
@@ -20,6 +22,14 @@ KNOWN_FOLDERS = {
     "pictures": "My Pictures",
     "music": "My Music",
     "videos": "My Video",
+    "favorites": "{1777F761-68AD-4D8A-87BD-30B759FA33DD}",
+    "links": "{BFB9D5E0-C6A9-404C-B2B2-AE6DB6AF4968}",
+    "saved_games": "{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}",
+    "searches": "{7D1D3A04-DEBB-4115-95CF-2F29DA2920DA}",
+    "3d_objects": "{31C0DD25-9439-4F12-BF41-7FF4EDA38722}",
+    "camera_roll": "{AB5FB87B-7CE2-4F83-915D-550846C9537B}",
+    "saved_pictures": "{3B193882-D3AD-4EAB-965A-69829D1FB59F}",
+    "screenshots": "{B7BEDE81-DF94-4682-A7D8-57A52620B86F}",
 }
 
 SEARCH_LOCATIONS = [
@@ -29,13 +39,40 @@ SEARCH_LOCATIONS = [
     "pictures",
     "music",
     "videos",
+    "favorites",
+    "links",
+    "saved_games",
+    "searches",
+    "3d_objects",
+    "camera_roll",
+    "saved_pictures",
+    "screenshots",
 ]
+
+# Deliberately excluded: profile root, Contacts, AppData, OneDrive root,
+# Startup, ProgramData, Program Files, Windows, and other system folders.
 
 SKIP_DIRECTORIES = {
     "node_modules",
     ".git",
     "__pycache__",
+    ".venv",
+    "venv",
+    "site-packages",
+    ".cache",
+    "$recycle.bin",
+    "system volume information",
 }
+
+FILE_SEARCH_TIME_LIMIT_SECONDS = 8.0
+FILE_SEARCH_RESULT_LIMIT = 150
+
+
+class SearchMatches(list):
+    """List-compatible file results with an optional partial-search notice."""
+    def __init__(self, values=(), incomplete: bool = False):
+        super().__init__(values)
+        self.incomplete = incomplete
 
 
 # ============================================================
@@ -167,8 +204,9 @@ def resolve_approved_directory(
 # ============================================================
 
 def list_directory(
-    folder_name: str,
+    folder_name: Optional[str] = None,
     relative_path: Optional[str] = None,
+    path: Optional[str] = None,
 ) -> List[Dict]:
     """
     List files and directories inside an approved directory.
@@ -190,10 +228,13 @@ def list_directory(
         )
     """
 
-    directory = resolve_approved_directory(
-        folder_name=folder_name,
-        relative_path=relative_path,
-    )
+    if path is not None:
+        from app.execution.path_security import ensure_approved_directory_path
+        directory = Path(ensure_approved_directory_path(path))
+    else:
+        if folder_name is None:
+            raise ValueError("Provide a folder name or approved path.")
+        directory = resolve_approved_directory(folder_name=folder_name, relative_path=relative_path)
 
     results = []
 
@@ -226,7 +267,70 @@ def list_directory(
             # Skip inaccessible entries.
             continue
 
+    results.sort(key=lambda item: (item["type"] != "directory", item["name"].casefold()))
     return results
+
+
+def count_files(category: str = "photos", locations: Optional[List[str]] = None, path: Optional[str] = None) -> dict:
+    """Count common media/document files in approved roots or one approved folder."""
+    extension_groups = {
+        "photos": {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".heif", ".tif", ".tiff", ".avif"},
+        "videos": {".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".m4v"},
+        "documents": {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".rtf"},
+    }
+    if category == "photos_and_videos":
+        categories = {key: extension_groups[key] for key in ("photos", "videos")}
+    elif category in extension_groups:
+        categories = {category: extension_groups[category]}
+    else:
+        raise ValueError("Unsupported file category.")
+    if path is not None:
+        from app.execution.path_security import ensure_approved_directory_path
+        roots = [("selected_folder", Path(ensure_approved_directory_path(path)))]
+    else:
+        roots = []
+        for location in locations or SEARCH_LOCATIONS:
+            location = str(getattr(location, "value", location)).strip().lower()
+            if location not in SEARCH_LOCATIONS:
+                raise ValueError(f"Unsupported search location: {location}")
+            try:
+                roots.append((location, get_known_folder(location).resolve(strict=True)))
+            except OSError:
+                continue
+
+    deadline = time.monotonic() + FILE_SEARCH_TIME_LIMIT_SECONDS
+    skipped = {item.casefold() for item in SKIP_DIRECTORIES}
+    def count_root(root: Path) -> tuple[dict[str, int], bool]:
+        counts = {key: 0 for key in categories}
+        incomplete = False
+        for current_root, directories, files in os.walk(root, onerror=lambda _error: None, followlinks=False):
+            if time.monotonic() >= deadline:
+                incomplete = True
+                break
+            directories[:] = [
+                directory for directory in directories
+                if directory.casefold() not in skipped and not (Path(current_root) / directory).is_symlink()
+            ]
+            for filename in files:
+                suffix = Path(filename).suffix.casefold()
+                for key, selected_extensions in categories.items():
+                    if suffix in selected_extensions:
+                        counts[key] += 1
+        return counts, incomplete
+
+    counts = {key: 0 for key in categories}
+    incomplete = False
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(roots))), thread_name_prefix="localpilot-file-count") as pool:
+        futures = [pool.submit(count_root, root) for _, root in roots]
+        for future in as_completed(futures):
+            partial_counts, partial = future.result()
+            for key, value in partial_counts.items():
+                counts[key] += value
+            incomplete = incomplete or partial
+    result = {"category": category, "count": sum(counts.values()), "incomplete": incomplete, "locations_scanned": [name for name, _ in roots]}
+    if category == "photos_and_videos":
+        result["counts"] = counts
+    return result
 
 
 # ============================================================
@@ -665,7 +769,9 @@ def _filename_match_score(
 def search_files(
     filename: str,
     locations: Optional[List[str]] = None,
-    extension: Optional[str] = None
+    extension: Optional[str] = None,
+    extensions: Optional[List[str]] = None,
+    recent_count: Optional[int] = None,
 ) -> List[Dict]:
     """
     Recursively search for files using:
@@ -694,6 +800,13 @@ def search_files(
 
         if not extension.startswith("."):
             extension = "." + extension
+    selected_extensions = {
+        value.strip().lower() if value.strip().startswith(".") else f".{value.strip().lower()}"
+        for value in (extensions or [])
+        if value and value.strip()
+    }
+    if extension:
+        selected_extensions.add(extension)
 
     if locations is None:
         locations = SEARCH_LOCATIONS
@@ -701,92 +814,165 @@ def search_files(
     # Minimum similarity required for fuzzy matches.
     FUZZY_MATCH_THRESHOLD = 0.72
 
-    results = []
-
+    roots = []
     for location in locations:
-
         location = str(
             getattr(location, "value", location)
         ).strip().lower()
-
         if location not in SEARCH_LOCATIONS:
             raise ValueError(
                 f"Unsupported search location: {location}"
             )
+        try:
+            root = get_known_folder(location).resolve(strict=True)
+        except (OSError, ValueError):
+            continue
+        if not any(existing_root == root for _, existing_root in roots):
+            roots.append((location, root))
 
-        root = get_known_folder(location)
+    deadline = time.monotonic() + FILE_SEARCH_TIME_LIMIT_SECONDS
+    skipped = {item.casefold() for item in SKIP_DIRECTORIES}
 
+    def scan_root(location: str, root: Path):
+        matches = []
+        timed_out = False
         for current_root, directories, files in os.walk(
-            root,
-            onerror=lambda error: None,
-            followlinks=False
+            root, onerror=lambda error: None, followlinks=False,
         ):
-
-            # Avoid unnecessary and potentially huge directories.
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
             directories[:] = [
-                directory
-                for directory in directories
-                if directory.casefold() not in {
-                    item.casefold()
-                    for item in SKIP_DIRECTORIES
-                }
+                directory for directory in directories
+                if directory.casefold() not in skipped
+                and not (Path(current_root) / directory).is_symlink()
             ]
-
-            for file in files:
-
+            for index, file in enumerate(files):
+                if index % 32 == 0 and time.monotonic() >= deadline:
+                    timed_out = True
+                    break
                 file_path = Path(current_root) / file
-
-                # Apply extension filtering before fuzzy matching.
-                if (
-                    extension
-                    and file_path.suffix.lower() != extension
-                ):
+                if selected_extensions and file_path.suffix.lower() not in selected_extensions:
                     continue
-
-                score = _filename_match_score(
-                    filename,
-                    file
-                )
-
+                score = _filename_match_score(filename, file)
                 if score < FUZZY_MATCH_THRESHOLD:
                     continue
-
                 try:
                     metadata = file_path.stat()
-
-                    results.append({
+                    matches.append({
                         "name": file,
                         "path": str(file_path),
                         "extension": file_path.suffix.lower(),
                         "size_bytes": metadata.st_size,
                         "location": location,
-                        "_match_score": score
+                        "_modified_ts": metadata.st_mtime,
+                        "_match_score": score,
                     })
+                except OSError:
+                    continue
+                if len(matches) >= FILE_SEARCH_RESULT_LIMIT and recent_count is None:
+                    return matches, True
+                if recent_count is not None and len(matches) > max(40, recent_count * 2):
+                    matches.sort(key=lambda item: -item["_modified_ts"])
+                    del matches[max(20, recent_count * 2):]
+            if timed_out:
+                break
+        return matches, timed_out
 
+    results = []
+    incomplete = False
+    if roots:
+        with ThreadPoolExecutor(max_workers=min(8, len(roots)), thread_name_prefix="localpilot-file-search") as pool:
+            futures = [pool.submit(scan_root, location, root) for location, root in roots]
+            for future in as_completed(futures):
+                try:
+                    root_matches, root_incomplete = future.result()
+                    results.extend(root_matches)
+                    incomplete = incomplete or root_incomplete
                 except OSError:
                     continue
 
     # Highest matching score first.
     # Filename and path provide deterministic tie-breaking.
-    results.sort(
-        key=lambda result: (
-            -result["_match_score"],
-            result["name"].casefold(),
-            result["path"].casefold()
+    if recent_count is not None:
+        results.sort(key=lambda result: (-result["_modified_ts"], result["path"].casefold()))
+    else:
+        results.sort(
+            key=lambda result: (
+                -result["_match_score"],
+                result["name"].casefold(),
+                result["path"].casefold()
+            )
         )
-    )
+
+    deduplicated = []
+    seen_paths = set()
+    for result in results:
+        normalized_path = result["path"].casefold()
+        if normalized_path in seen_paths:
+            continue
+        seen_paths.add(normalized_path)
+        deduplicated.append(result)
+    result_limit = recent_count if recent_count is not None else FILE_SEARCH_RESULT_LIMIT
+    if len(deduplicated) > result_limit:
+        deduplicated = deduplicated[:result_limit]
+        if recent_count is None:
+            incomplete = True
 
     # Remove internal ranking metadata.
     # Preserve the original public result structure.
-    for result in results:
+    for result in deduplicated:
         result.pop("_match_score", None)
+        result.pop("_modified_ts", None)
 
-    return results
+    return SearchMatches(deduplicated, incomplete=incomplete)
 
 
 # ============================================================
 # 6. SEARCH DIRECTORIES
 # ============================================================
+
+def _directory_match_score(query: str, candidate: str) -> float:
+    """Score exact, separator-insensitive, and typo-tolerant folder names."""
+    normalized_query = "".join(
+        character for character in query.casefold() if character.isalnum()
+    )
+    normalized_candidate = "".join(
+        character for character in candidate.casefold() if character.isalnum()
+    )
+
+    if normalized_query == normalized_candidate:
+        return 1.0
+    if normalized_query in candidate.casefold():
+        return 0.98
+    if normalized_query and normalized_query in normalized_candidate:
+        return 0.96
+
+    query_tokens = re.findall(r"[a-z0-9]+", query.casefold())
+    candidate_tokens = re.findall(r"[a-z0-9]+", candidate.casefold())
+    if not query_tokens or not candidate_tokens:
+        return 0.0
+
+    token_scores = []
+    for query_token in query_tokens:
+        best = 0.0
+        if len(query_token) >= 4:
+            for candidate_token in candidate_tokens:
+                score = SequenceMatcher(
+                    None,
+                    query_token,
+                    candidate_token,
+                    autojunk=False,
+                ).ratio()
+                best = max(best, score)
+        if best >= 0.72:
+            token_scores.append(best)
+
+    required = max(1, (len(query_tokens) * 2 + 2) // 3)
+    if len(token_scores) < required:
+        return 0.0
+    coverage = len(token_scores) / len(query_tokens)
+    return 0.85 * (sum(token_scores) / len(token_scores)) + 0.15 * coverage
 
 def search_directories(
     folder_name: str,
@@ -827,8 +1013,6 @@ def search_directories(
         raise ValueError(
             "Provide a folder name, not a path."
         )
-
-    normalized_name = folder_name.casefold()
 
     if locations is None:
         locations = SEARCH_LOCATIONS
@@ -896,8 +1080,11 @@ def search_directories(
             ]
 
             for directory in directories:
-
-                if normalized_name not in directory.casefold():
+                match_score = _directory_match_score(
+                    folder_name,
+                    directory,
+                )
+                if match_score < 0.78:
                     continue
 
                 candidate = current_path / directory
@@ -922,6 +1109,7 @@ def search_directories(
                         "root_folder": location,
                         "relative_path": relative_path.as_posix(),
                         "type": "directory",
+                        "_match_score": match_score,
                     })
 
                 except (OSError, ValueError):
@@ -929,7 +1117,68 @@ def search_directories(
                     # the approved root.
                     continue
 
+    results.sort(
+        key=lambda result: (
+            -result["_match_score"],
+            result["folder_name"].casefold(),
+            result["path"].casefold(),
+        )
+    )
+    for result in results:
+        result.pop("_match_score", None)
     return results
+
+
+def open_directory(
+    folder_name: Optional[str] = None,
+    locations: Optional[List[str]] = None,
+    path: Optional[str] = None,
+    location: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Open one uniquely matched directory from an approved user root."""
+    if location is not None:
+        location = str(getattr(location, "value", location)).strip().lower()
+        folder = get_known_folder(location).resolve(strict=True)
+        result = {"folder_name": folder.name, "path": str(folder), "root_folder": location, "opened": True}
+    elif path is not None:
+        from app.execution.path_security import ensure_approved_directory_path
+        approved_path = ensure_approved_directory_path(path)
+        folder = Path(approved_path)
+        result = {"folder_name": folder.name, "path": str(folder), "opened": True}
+    else:
+        if not folder_name:
+            raise ValueError("Provide a folder name or selected folder path.")
+        matches = search_directories(folder_name, locations)
+        if not matches:
+            raise FileNotFoundError(f'No folder matched "{folder_name}".')
+        query_key = _normalize_filename(folder_name)
+        exact = [match for match in matches if _normalize_filename(match["folder_name"]) == query_key]
+        if len(exact) == 1:
+            matches = exact
+        elif len(exact) > 1:
+            raise ValueError(
+                f'Found {len(exact)} folders named "{folder_name}". '
+                "Add a location such as Downloads to narrow it down."
+            )
+        elif len(matches) > 1:
+            ranked = sorted(matches, key=lambda item: -_directory_match_score(folder_name, item["folder_name"]))
+            top_score = _directory_match_score(folder_name, ranked[0]["folder_name"])
+            next_score = _directory_match_score(folder_name, ranked[1]["folder_name"])
+            if top_score - next_score >= 0.08:
+                matches = ranked[:1]
+            else:
+                raise ValueError(
+                    f'Found {len(matches)} similar folders named like "{folder_name}". '
+                    "Add a location such as Desktop or Downloads."
+                )
+        folder = Path(matches[0]["path"]).resolve(strict=True)
+        result = {**matches[0], "opened": True}
+    if not folder.is_dir():
+        raise FileNotFoundError("The matched folder is no longer available.")
+    if os.name != "nt":
+        raise OSError("Opening a folder is available on Windows only.")
+    os.startfile(str(folder))
+    return result
 
 
 # ============================================================

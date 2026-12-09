@@ -5,6 +5,7 @@ from app.execution.errors import classify_error
 
 from app.execution.path_security import (
     ensure_approved_file_path,
+    ensure_approved_directory_path,
 )
 
 from app.execution.tool_registry import (
@@ -63,24 +64,41 @@ def dispatch_tool(
         )
 
         # Additional security check for metadata retrieval.
-        if normalized_tool_name == ToolName.GET_FILE_METADATA:
+        if normalized_tool_name in {
+            ToolName.GET_FILE_METADATA,
+            ToolName.DELETE_TO_RECYCLE_BIN,
+            ToolName.OPEN_FILE,
+        }:
 
             validated_arguments["file_path"] = (
                 ensure_approved_file_path(
                     validated_arguments["file_path"]
                 )
             )
+        if normalized_tool_name == ToolName.LIST_DIRECTORY and "path" in validated_arguments:
+            validated_arguments["path"] = ensure_approved_directory_path(validated_arguments["path"])
+        if normalized_tool_name == ToolName.COUNT_FILES and "path" in validated_arguments:
+            validated_arguments["path"] = ensure_approved_directory_path(validated_arguments["path"])
 
         handler = get_tool_handler(
             normalized_tool_name
         )
 
         result = handler(**validated_arguments)
+        search_notice = None
+        if normalized_tool_name == ToolName.SEARCH_FILES and getattr(result, "incomplete", False):
+            search_notice = (
+                "This was a partial search because the time or result limit was reached. "
+                "Narrow it to a folder such as Documents or Downloads for more results."
+            )
+        if normalized_tool_name == ToolName.COUNT_FILES and isinstance(result, dict) and result.get("incomplete"):
+            search_notice = "The time limit was reached, so this is a partial count. Narrow the count to a folder for an exact result."
 
         return ToolResult(
             success=True,
             tool_name=normalized_tool_name,
             data=result,
+            error_message=search_notice,
         )
 
     except Exception as error:

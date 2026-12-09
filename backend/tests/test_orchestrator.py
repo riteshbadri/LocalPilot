@@ -114,7 +114,7 @@ class TestOrchestrator(unittest.TestCase):
 
         self.assertEqual(
             result.error_message,
-            "Task planning failed. Please try again.",
+            "Task planning failed. Check the backend terminal for details and verify the Groq API configuration.",
         )
 
         self.assertIsNone(result.plan)

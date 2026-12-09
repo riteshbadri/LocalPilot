@@ -107,6 +107,27 @@ class TestToolModels(unittest.TestCase):
             [FolderName.DOWNLOADS],
         )
 
+    def test_approved_user_folders_include_safe_additional_locations(self):
+        self.assertEqual(
+            set(FolderName),
+            {
+                FolderName.DOCUMENTS,
+                FolderName.DOWNLOADS,
+                FolderName.DESKTOP,
+                FolderName.PICTURES,
+                FolderName.MUSIC,
+                FolderName.VIDEOS,
+                FolderName.FAVORITES,
+                FolderName.LINKS,
+                FolderName.SAVED_GAMES,
+                FolderName.SEARCHES,
+                FolderName.THREE_D_OBJECTS,
+                FolderName.CAMERA_ROLL,
+                FolderName.SAVED_PICTURES,
+                FolderName.SCREENSHOTS,
+            },
+        )
+
     def test_search_directory_rejects_empty_name(self):
         with self.assertRaises(ValidationError):
             SearchDirectoriesInput(

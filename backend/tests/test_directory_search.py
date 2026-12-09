@@ -30,6 +30,8 @@ class TestSearchDirectories(unittest.TestCase):
 
         self.other_folder = self.root / "Pictures"
         self.other_folder.mkdir()
+        self.work_folder = self.root / "Work Folder"
+        self.work_folder.mkdir()
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -97,6 +99,30 @@ class TestSearchDirectories(unittest.TestCase):
                 "Telegram Desktop",
                 "Telegram Backup",
             },
+        )
+
+    @patch("app.automation.file_system.get_known_folder")
+    def test_typo_tolerant_search_finds_telegram(self, mock_folder):
+        mock_folder.return_value = self.root
+        results = search_directories(
+            "teglram",
+            [FolderName.DOWNLOADS],
+        )
+
+        names = {result["folder_name"] for result in results}
+        self.assertEqual(names, {"Telegram Desktop", "Telegram Backup"})
+
+    @patch("app.automation.file_system.get_known_folder")
+    def test_typo_tolerant_search_finds_folder(self, mock_folder):
+        mock_folder.return_value = self.root
+        results = search_directories(
+            "foldr",
+            [FolderName.DOWNLOADS],
+        )
+
+        self.assertEqual(
+            [result["folder_name"] for result in results],
+            ["Work Folder"],
         )
 
     @patch(

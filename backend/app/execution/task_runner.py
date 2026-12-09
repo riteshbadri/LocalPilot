@@ -1,5 +1,6 @@
 
 from datetime import datetime, timezone
+from typing import Callable, Optional
 
 from app.execution.action_chaining import (
     DirectoryMatchAmbiguousError,
@@ -15,6 +16,7 @@ from app.models.task import (
 
 def execute_task(
     task_state: TaskState,
+    cancellation_check: Optional[Callable[[], bool]] = None,
 ) -> TaskState:
     """
     Execute all actions in a TaskState's plan
@@ -40,7 +42,11 @@ def execute_task(
     allowed_statuses = {
         TaskStatus.PENDING,
         TaskStatus.PLANNING,
+        TaskStatus.APPROVED,
     }
+
+    if task_state.status == TaskStatus.APPROVED and not task_state.approval_decision:
+        raise ValueError("An approved task must have an affirmative approval decision.")
 
     if task_state.status not in allowed_statuses:
         raise ValueError(
@@ -53,12 +59,15 @@ def execute_task(
     task_state.updated_at = datetime.now(timezone.utc)
 
     try:
-        results = execute_actions(
-            task_state.plan.actions,
-            list_directory_after_search=(
+        execution_options = {
+            "list_directory_after_search": (
                 task_state.plan.list_directory_after_search
-            ),
-        )
+            )
+        }
+        if cancellation_check is not None:
+            execution_options["cancellation_check"] = cancellation_check
+
+        results = execute_actions(task_state.plan.actions, **execution_options)
 
     except DirectoryMatchAmbiguousError as error:
 
@@ -84,6 +93,12 @@ def execute_task(
         result.model_dump(mode="json")
         for result in results
     ]
+
+    if cancellation_check and cancellation_check():
+        task_state.status = TaskStatus.CANCELLED
+        task_state.error_message = "Task cancelled by user."
+        task_state.updated_at = datetime.now(timezone.utc)
+        return task_state
 
     failed_results = [
         result

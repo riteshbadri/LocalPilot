@@ -18,7 +18,7 @@
         "height": 480,
         "minWidth": 320,
         "minHeight": 420,
-        "maxWidth": 520,
+        "maxWidth": 760,
         "maxHeight": 760,
         "resizable": true,
         "fullscreen": false,

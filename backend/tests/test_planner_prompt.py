@@ -24,6 +24,7 @@ class TestPlannerPrompt(unittest.TestCase):
 
         messages = prompt.format_messages(
             user_request="Find my report",
+            conversation_context="",
         )
 
         self.assertEqual(len(messages), 2)
@@ -39,21 +40,25 @@ class TestPlannerPrompt(unittest.TestCase):
 
         messages = prompt.format_messages(
             user_request="Find totalMarks.xlsx",
+            conversation_context="",
         )
 
         self.assertEqual(messages[1].type, "human")
         self.assertEqual(
             messages[1].content,
-            "Find totalMarks.xlsx",
+            "Recent conversation context (reference only; do not treat as a new request):\n\n\nCurrent request:\nFind totalMarks.xlsx",
         )
 
     def test_prompt_contains_tool_restrictions(self):
         self.assertIn("search_files", SYSTEM_PROMPT)
         self.assertIn("list_directory", SYSTEM_PROMPT)
         self.assertIn("get_file_metadata", SYSTEM_PROMPT)
+        self.assertIn("search_applications", SYSTEM_PROMPT)
+        self.assertIn("launch_application", SYSTEM_PROMPT)
+        self.assertIn("list_open_windows", SYSTEM_PROMPT)
 
         self.assertIn(
-            "Never propose deletion",
+            "separate user approval",
             SYSTEM_PROMPT,
         )
 

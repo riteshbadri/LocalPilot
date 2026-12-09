@@ -1,5 +1,6 @@
 interface StatusBarProps {
   status: "ready" | "processing" | "error";
+  activeTasks?: number;
 }
 
 function StatusBar({ status }: StatusBarProps) {
@@ -14,7 +15,7 @@ function StatusBar({ status }: StatusBarProps) {
       <span className={`status-dot ${status}`} />
 
       <span className="status-label">
-        {labels[status]}
+        {status === "processing" ? "Working on it…" : labels[status]}
       </span>
     </div>
   );
