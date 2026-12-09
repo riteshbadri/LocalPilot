@@ -25,6 +25,3 @@ LocalPilot consists of two independent components:
 - backend/: AI orchestration and desktop automation
 - frontend/: Desktop widget and native application shell
 
-## Development Status
-
-Day 1 - Initial project setup.
